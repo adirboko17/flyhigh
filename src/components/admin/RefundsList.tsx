@@ -74,6 +74,8 @@ export type RefundTransaction = {
   refunds: RefundLine[];
   balanceGranted: number;
   occurredAt: string;
+  /** כמה חיובים בסל יושבים על אותה עסקת אשראי. */
+  partCount: number;
 };
 
 function normalize(value: string | null) {
@@ -324,10 +326,20 @@ export function RefundsList({
                           {PAYMENT_METHOD[row.paymentMethod]}
                         </p>
                       )}
+                      {row.partCount > 1 && (
+                        <p className="mt-0.5 text-xs text-ink-400 md:hidden">
+                          עסקה אחת בכרטיס
+                        </p>
+                      )}
                     </TD>
-                    <TD className="hidden max-w-[14rem] truncate text-ink-600 md:table-cell">
-                      {row.subject}
-                      {row.childName ? ` · ${row.childName}` : ""}
+                    <TD className="hidden max-w-[16rem] text-ink-600 md:table-cell">
+                      <p className="truncate">
+                        {row.subject}
+                        {row.childName ? ` · ${row.childName}` : ""}
+                      </p>
+                      {row.partCount > 1 && (
+                        <p className="text-xs text-ink-400">עסקה אחת בכרטיס</p>
+                      )}
                     </TD>
                     <TD className="hidden whitespace-nowrap text-ink-600 lg:table-cell">
                       {row.paymentMethod
@@ -761,6 +773,12 @@ function RefundDialog({
               {formatCurrency(transaction.remaining)}
             </span>
           </div>
+          {transaction.partCount > 1 && (
+            <p className="mt-2 text-xs leading-5 text-ink-500">
+              זה חיוב אחד בכרטיס על {transaction.partCount} פריטים. הזיכוי יורד
+              פעם אחת מאותה עסקה.
+            </p>
+          )}
         </div>
 
         {canRefund && (

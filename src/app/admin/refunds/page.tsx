@@ -4,6 +4,7 @@ import { createAdminDataClient } from "@/lib/admin/dataClient";
 import { INVOICE_REFUND_METHODS } from "@/lib/constants";
 import { subjectLabel } from "@/lib/finance/subject";
 import { grantedAmountsByPayment } from "@/lib/payments/checkoutBalance";
+import { groupSharedCardCharges } from "@/lib/payments/sharedCardCharge";
 import { cn } from "@/utils/cn";
 import {
   addDays,
@@ -141,10 +142,14 @@ export default async function AdminRefundsPage({
         refunds,
         balanceGranted,
         occurredAt,
+        partCount: 1,
       };
     })
-    .filter((payment) => israelDateOf(payment.occurredAt).startsWith(month))
     .filter((payment) => payment.invoicedAmount > 0);
+
+  const groupedTransactions = groupSharedCardCharges(transactions).filter(
+    (payment) => israelDateOf(payment.occurredAt).startsWith(month)
+  );
 
   const pendingRefunds: PendingRefund[] = (pendingRows ?? []).flatMap((row) => {
     const payment = row.payments;
@@ -196,7 +201,7 @@ export default async function AdminRefundsPage({
         }
       />
       <RefundsList
-        transactions={transactions}
+        transactions={groupedTransactions}
         pendingRefunds={pendingRefunds}
         monthTitle={monthTitle}
       />

@@ -79,11 +79,15 @@ export async function loadCustomerDocuments(
   ]);
 
   const refundRows = refunds ?? [];
-  const refundByKey = new Map<string, (typeof refundRows)[number]>();
+  const refundsByKey = new Map<string, (typeof refundRows)[number][]>();
   const refundByPayment = new Map<string, (typeof refundRows)[number][]>();
   for (const refund of refundRows) {
     const key = documentKey(refund.document_number, refund.document_url);
-    if (key) refundByKey.set(key, refund);
+    if (key) {
+      const list = refundsByKey.get(key) ?? [];
+      list.push(refund);
+      refundsByKey.set(key, list);
+    }
     if (refund.payment_id) {
       const list = refundByPayment.get(refund.payment_id) ?? [];
       list.push(refund);
@@ -97,8 +101,9 @@ export async function loadCustomerDocuments(
 
   for (const receipt of receipts ?? []) {
     const key = documentKey(receipt.receipt_number, receipt.receipt_url);
+    const matchedGroup = key ? refundsByKey.get(key) : undefined;
     const matchedRefund =
-      (key ? refundByKey.get(key) : undefined) ??
+      matchedGroup?.[0] ??
       (receipt.payment_id
         ? refundByPayment.get(receipt.payment_id)?.find(
             (refund) =>
@@ -111,7 +116,11 @@ export async function loadCustomerDocuments(
           )
         : undefined);
 
-    if (matchedRefund) usedRefundIds.add(matchedRefund.id);
+    if (matchedGroup) {
+      for (const refund of matchedGroup) usedRefundIds.add(refund.id);
+    } else if (matchedRefund) {
+      usedRefundIds.add(matchedRefund.id);
+    }
 
     const payment = receipt.payments;
     const collected = collectedByReceipt.get(receipt.id);
@@ -132,9 +141,13 @@ export async function loadCustomerDocuments(
       title: matchedRefund ? "חשבונית זיכוי" : "חשבונית מס קבלה",
       number: receipt.receipt_number,
       url: receipt.receipt_url,
-      amount: matchedRefund
-        ? Number(matchedRefund.amount)
-        : storedAmount ??
+      amount: matchedGroup
+        ? round2(
+            matchedGroup.reduce((sum, refund) => sum + Number(refund.amount), 0)
+          )
+        : matchedRefund
+          ? Number(matchedRefund.amount)
+          : storedAmount ??
           (collected != null
             ? collected
             : payment && (payment.payment_receipts ?? []).length === 0
@@ -146,15 +159,21 @@ export async function loadCustomerDocuments(
     });
   }
 
+  const shownRefundKeys = new Set<string>();
   for (const refund of refundRows) {
     if (usedRefundIds.has(refund.id)) continue;
+    const key = documentKey(refund.document_number, refund.document_url);
+    if (key && shownRefundKeys.has(key)) continue;
+    if (key) shownRefundKeys.add(key);
+    const group = key ? (refundsByKey.get(key) ?? [refund]) : [refund];
+    for (const row of group) usedRefundIds.add(row.id);
     documents.push({
       id: `refund-${refund.id}`,
       kind: "refund",
       title: "חשבונית זיכוי",
       number: refund.document_number,
       url: refund.document_url,
-      amount: Number(refund.amount),
+      amount: round2(group.reduce((sum, row) => sum + Number(row.amount), 0)),
       product: refund.note,
       sentToEmail: refund.sent_to_email,
       createdAt: refund.created_at,

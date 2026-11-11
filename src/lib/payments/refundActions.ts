@@ -8,9 +8,11 @@ import { subjectLabel } from "@/lib/finance/subject";
 import {
   createStandaloneDocument,
   isCardcomConfigured,
+  refundCardcomByToken,
   refundCardcomTransaction,
 } from "@/lib/integrations/cardcom";
 import { loadCustomer } from "@/lib/payments/cardcomCheckout";
+import { allocateRefundPortions } from "@/lib/payments/sharedCardCharge";
 import {
   grantCustomerBalance,
   grantedAmountsByPayment,
@@ -32,6 +34,61 @@ function parseAmount(value: number | string) {
   return round2(n);
 }
 
+function cardcomDealLocked(message: string) {
+  return message.includes("בוטל") || message.includes("כבר זוכת");
+}
+
+const CARD_DEAL_SELECT =
+  "id, amount, status, parent_id, payment_method, receipt_description, external_reference, checkout_id, created_at, payment_checkouts(transaction_id), payment_refunds(amount), payment_receipts(amount), enrollments(type, children(full_name), classes(title), programs(title), pool_passes(title), private_lessons(title))";
+
+type CardDealPayment = {
+  id: string;
+  amount: number;
+  status: string;
+  parent_id: string;
+  receipt_description: string | null;
+  external_reference: string | null;
+  checkout_id: string | null;
+  created_at: string;
+  payment_checkouts: { transaction_id: string | null } | null;
+  payment_refunds: { amount: number }[] | null;
+  payment_receipts: { amount: number }[] | null;
+  enrollments: Parameters<typeof subjectLabel>[0];
+};
+
+function cardReferenceOf(payment: {
+  external_reference: string | null;
+  payment_checkouts: { transaction_id: string | null } | null;
+}) {
+  return (
+    payment.external_reference?.trim() ||
+    payment.payment_checkouts?.transaction_id?.trim() ||
+    null
+  );
+}
+
+function collectedOf(payment: {
+  amount: number;
+  status: string;
+  payment_receipts: { amount: number }[] | null;
+}) {
+  const receiptPaid = round2(
+    (payment.payment_receipts ?? []).reduce(
+      (sum, receipt) => sum + Number(receipt.amount),
+      0
+    )
+  );
+  if (receiptPaid > 0) return receiptPaid;
+  if (
+    payment.status === "paid" ||
+    payment.status === "refunded" ||
+    payment.status === "partial"
+  ) {
+    return Number(payment.amount);
+  }
+  return 0;
+}
+
 export async function refundCardcomPayment(input: {
   paymentId: string;
   amount: number | string;
@@ -50,9 +107,7 @@ export async function refundCardcomPayment(input: {
   const admin = createAdminClient();
   const { data: payment } = await admin
     .from("payments")
-    .select(
-      "id, amount, status, parent_id, payment_method, receipt_description, external_reference, checkout_id, payment_checkouts(transaction_id), payment_refunds(amount), enrollments(type, children(full_name), classes(title), programs(title), pool_passes(title), private_lessons(title))"
-    )
+    .select(CARD_DEAL_SELECT)
     .eq("id", input.paymentId)
     .maybeSingle();
 
@@ -63,10 +118,7 @@ export async function refundCardcomPayment(input: {
     return { success: false, error: "ניתן לזכות מכאן רק עסקאות אשראי." };
   }
 
-  const transactionId =
-    payment.external_reference?.trim() ||
-    payment.payment_checkouts?.transaction_id?.trim() ||
-    null;
+  const transactionId = cardReferenceOf(payment);
   if (!transactionId) {
     return {
       success: false,
@@ -74,16 +126,47 @@ export async function refundCardcomPayment(input: {
     };
   }
 
+  let siblingQuery = admin
+    .from("payments")
+    .select(CARD_DEAL_SELECT)
+    .eq("parent_id", payment.parent_id)
+    .eq("payment_method", "credit_card");
+  siblingQuery = payment.checkout_id
+    ? siblingQuery.or(
+        `external_reference.eq.${transactionId},checkout_id.eq.${payment.checkout_id}`
+      )
+    : siblingQuery.eq("external_reference", transactionId);
+
+  const { data: siblingRows } = await siblingQuery;
+  const dealPayments = ((siblingRows ?? []) as CardDealPayment[]).filter(
+    (row) => cardReferenceOf(row) === transactionId
+  );
+  const payments =
+    dealPayments.length > 0 ? dealPayments : [payment as CardDealPayment];
+
+  const grantedByPayment = await grantedAmountsByPayment(
+    payments.map((row) => row.id)
+  );
+  const parts = payments.map((row) => {
+    const refunded = round2(
+      (row.payment_refunds ?? []).reduce(
+        (sum, refund) => sum + Number(refund.amount),
+        0
+      )
+    );
+    const collected = collectedOf(row);
+    const granted = grantedByPayment.get(row.id) ?? 0;
+    return {
+      ...row,
+      createdAt: row.created_at,
+      refunded,
+      remaining: round2(Math.max(0, collected - refunded - granted)),
+    };
+  });
   const alreadyRefunded = round2(
-    (payment.payment_refunds ?? []).reduce(
-      (sum, refund) => sum + Number(refund.amount),
-      0
-    )
+    parts.reduce((sum, row) => sum + row.refunded, 0)
   );
-  const granted = (await grantedAmountsByPayment([payment.id])).get(payment.id) ?? 0;
-  const remaining = round2(
-    Math.max(0, Number(payment.amount) - alreadyRefunded - granted)
-  );
+  const remaining = round2(parts.reduce((sum, row) => sum + row.remaining, 0));
   if (remaining <= 0) {
     return { success: false, error: "העסקה כבר זוכתה במלואה." };
   }
@@ -94,7 +177,16 @@ export async function refundCardcomPayment(input: {
     };
   }
 
+  const portions = allocateRefundPortions(parts, amount, payment.id);
+  if (!portions) {
+    return {
+      success: false,
+      error: `לא ניתן לזכות יותר מהיתרה (${remaining.toFixed(2)} ₪).`,
+    };
+  }
+
   let refundTransactionId: string | null = null;
+  let cardWarning: string | undefined;
   try {
     const result = await refundCardcomTransaction({
       transactionId,
@@ -102,17 +194,51 @@ export async function refundCardcomPayment(input: {
     });
     refundTransactionId = result.refundTransactionId;
   } catch (error) {
-    return {
-      success: false,
-      error:
-        error instanceof Error ? error.message : "הזיכוי בקארדקום נכשל.",
-    };
+    const message =
+      error instanceof Error ? error.message : "הזיכוי בקארדקום נכשל.";
+    if (!cardcomDealLocked(message)) {
+      return { success: false, error: message };
+    }
+    try {
+      const result = await refundCardcomByToken({
+        transactionId,
+        amount,
+        alreadyRefunded,
+        externalUniqTranId: `fh${transactionId}a${Math.round(alreadyRefunded * 100)}b${Math.round(amount * 100)}t${Date.now()}`,
+      });
+      refundTransactionId = result.refundTransactionId;
+      cardWarning =
+        "הזיכוי ירד לכרטיס כזיכוי נפרד, כי אי אפשר לזכות שוב את עסקת התשלומים המקורית.";
+    } catch (fallbackError) {
+      const fallbackMessage =
+        fallbackError instanceof Error ? fallbackError.message : message;
+      if (fallbackMessage.includes("הרשאה")) {
+        return {
+          success: false,
+          error:
+            "הסכום לא ירד לכרטיס. עסקת התשלומים כבר זוכתה חלקית, וזיכוי נוסף דורש בקארדקום את ההרשאה «זיכוי כרטיס או אסימון» על מפתח ה-API. אחרי שמפעילים אותה, אותו כפתור יעבוד.",
+        };
+      }
+      return { success: false, error: fallbackMessage };
+    }
   }
 
+  const portionPayments = new Map(parts.map((row) => [row.id, row]));
   const product =
-    payment.receipt_description?.trim() ||
-    subjectLabel(payment.enrollments) ||
-    "זיכוי";
+    [
+      ...new Set(
+        portions
+          .map((portion) => {
+            const row = portionPayments.get(portion.id);
+            return (
+              row?.receipt_description?.trim() ||
+              subjectLabel(row?.enrollments ?? null) ||
+              ""
+            );
+          })
+          .filter(Boolean)
+      ),
+    ].join(" · ") || "זיכוי";
   const note = input.note?.trim() || null;
 
   let documentNumber: string | null = null;
@@ -146,17 +272,19 @@ export async function refundCardcomPayment(input: {
     }
   }
 
-  const { error } = await admin.from("payment_refunds").insert({
-    payment_id: payment.id,
-    parent_id: payment.parent_id,
-    amount,
-    external_reference: refundTransactionId,
-    note,
-    created_by: profile.id,
-    document_number: documentNumber,
-    document_url: documentUrl,
-    sent_to_email: sentToEmail,
-  });
+  const { error } = await admin.from("payment_refunds").insert(
+    portions.map((portion) => ({
+      payment_id: portion.id,
+      parent_id: payment.parent_id,
+      amount: portion.amount,
+      external_reference: refundTransactionId,
+      note,
+      created_by: profile.id,
+      document_number: documentNumber,
+      document_url: documentUrl,
+      sent_to_email: sentToEmail,
+    }))
+  );
 
   if (error) {
     return {
@@ -169,7 +297,7 @@ export async function refundCardcomPayment(input: {
   if (documentNumber || documentUrl) {
     await admin.from("receipts").insert({
       parent_id: payment.parent_id,
-      payment_id: payment.id,
+      payment_id: portions[0].id,
       receipt_number: documentNumber,
       receipt_url: documentUrl,
       sent_to_email: sentToEmail,
@@ -183,7 +311,8 @@ export async function refundCardcomPayment(input: {
   revalidatePath("/admin/calendar");
   revalidatePath("/parent/dashboard");
   await revalidatePublicCatalog();
-  return { success: true, warning: documentWarning };
+  const warning = [cardWarning, documentWarning].filter(Boolean).join(" ");
+  return { success: true, warning: warning || undefined };
 }
 
 async function clearPendingRefund(

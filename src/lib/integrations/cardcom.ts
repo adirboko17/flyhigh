@@ -574,10 +574,119 @@ export async function refundCardcomTransaction(input: {
 
   return {
     refundTransactionId: pickString(result, [
-      "TransactionId",
-      "TranzactionId",
+      "NewTranzactionId",
       "NewTransactionId",
       "RefundTransactionId",
+      "TranzactionId",
+      "TransactionId",
+    ]),
+  };
+}
+
+function cardExpiryMMYY(month: unknown, year: unknown) {
+  const mm = Number(month);
+  const yy = Number(year);
+  if (!Number.isInteger(mm) || mm < 1 || mm > 12) return null;
+  if (!Number.isInteger(yy) || yy < 0) return null;
+  return `${String(mm).padStart(2, "0")}${String(yy).slice(-2).padStart(2, "0")}`;
+}
+
+/**
+ * זיכוי נוסף לאותו כרטיס, כשאי אפשר לזכות שוב את עסקת המקור
+ * (עסקה בתשלומים אחרי זיכוי ראשון). לא שומרים טוקן אצלנו.
+ */
+export async function refundCardcomByToken(input: {
+  transactionId: string | number;
+  amount: number;
+  alreadyRefunded: number;
+  externalUniqTranId: string;
+}): Promise<{ refundTransactionId: string | null }> {
+  const config = getCardcomConfig();
+  if (!config.apiPassword) {
+    throw new Error("חסרה סיסמת API של קארדקום לזיכויים.");
+  }
+
+  const transactionId = Number(input.transactionId);
+  if (!Number.isFinite(transactionId) || transactionId <= 0) {
+    throw new Error("מספר העסקה בקארדקום אינו תקין.");
+  }
+
+  const amount = Math.round(input.amount * 100) / 100;
+  const alreadyRefunded = Math.round(input.alreadyRefunded * 100) / 100;
+  if (!Number.isFinite(amount) || amount <= 0) {
+    throw new Error("סכום הזיכוי אינו תקין.");
+  }
+
+  const info = await postJson<Record<string, unknown>>(
+    "/Transactions/GetTransactionInfoById",
+    {
+      TerminalNumber: config.terminalNumber,
+      UserName: config.apiName,
+      UserPassword: config.apiPassword,
+      InternalDealNumber: transactionId,
+    }
+  );
+  if (Number(info.ResponseCode ?? -1) !== 0) {
+    throw new Error(
+      pickString(info, ["Description", "description"]) ||
+        "לא ניתן לקרוא את העסקה בקארדקום."
+    );
+  }
+  if (pickString(info, ["DealType"]) === "Cancel") {
+    throw new Error("העסקה בוטלה במלואה בקארדקום, ואין יתרה להחזר בכרטיס.");
+  }
+
+  const dealAmount = Number(info.Amount);
+  if (
+    !Number.isFinite(dealAmount) ||
+    alreadyRefunded + amount > Math.round(dealAmount * 100) / 100 + 0.05
+  ) {
+    throw new Error("אין יתרה לזיכוי בעסקת האשראי.");
+  }
+
+  const token = pickString(info, ["Token"]);
+  const expiry = cardExpiryMMYY(info.CardMonth, info.CardYear);
+  if (!token || !expiry) {
+    throw new Error("לא נמצאו פרטי כרטיס לזיכוי הנוסף.");
+  }
+
+  const result = await postJson<Record<string, unknown>>(
+    "/Transactions/Transaction",
+    {
+      TerminalNumber: config.terminalNumber,
+      ApiName: config.apiName,
+      Amount: amount,
+      Token: token,
+      CardExpirationMMYY: expiry,
+      ExternalUniqTranId: input.externalUniqTranId,
+      ExternalUniqUniqTranIdResponse: true,
+      NumOfPayments: 1,
+      ISOCoinId: 1,
+      Advanced: {
+        ApiPassword: config.apiPassword,
+        IsRefund: true,
+      },
+    }
+  );
+
+  const code = Number(result.ResponseCode ?? -1);
+  if (code !== 0) {
+    throw new Error(
+      pickString(result, ["Description", "description"]) ||
+        "הזיכוי לכרטיס נכשל."
+    );
+  }
+  if (result.IsRefund === false || pickString(result, ["DealType"]) === "Debit") {
+    throw new Error(
+      "קארדקום לא אישר שהפעולה היא זיכוי. בדקו בקארדקום לפני ניסיון נוסף."
+    );
+  }
+
+  return {
+    refundTransactionId: pickString(result, [
+      "NewTranzactionId",
+      "TranzactionId",
+      "TransactionId",
     ]),
   };
 }
