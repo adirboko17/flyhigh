@@ -16,7 +16,7 @@ create table if not exists public.customer_balance_entries (
   reverses_entry_id uuid references public.customer_balance_entries (id) on delete set null,
   created_at timestamptz not null default now(),
   constraint customer_balance_entries_amount_nonzero check (amount <> 0),
-  constraint customer_balance_entries_kind_check check (kind in ('grant', 'spend', 'reversal'))
+  constraint customer_balance_entries_kind_check check (kind in ('grant', 'spend', 'reversal', 'deduction'))
 );
 
 create index if not exists customer_balance_entries_parent_created_idx
@@ -303,14 +303,63 @@ begin
 end;
 $$;
 
+create or replace function public.deduct_customer_balance(
+  p_parent_id uuid,
+  p_amount numeric,
+  p_note text,
+  p_created_by uuid
+)
+returns uuid
+language plpgsql
+security invoker
+set search_path = public
+as $$
+declare
+  v_amount numeric;
+  v_available numeric;
+  v_id uuid;
+begin
+  v_amount := round(coalesce(p_amount, 0), 2);
+  if v_amount <= 0 then
+    raise exception 'נא להזין סכום חיובי';
+  end if;
+
+  perform pg_advisory_xact_lock(hashtextextended(p_parent_id::text, 0));
+
+  select coalesce(round(sum(amount), 2), 0)
+    into v_available
+  from public.customer_balance_entries
+  where parent_id = p_parent_id;
+
+  if v_amount > v_available then
+    raise exception 'אפשר להסיר עד % ₪ מהיתרה', v_available;
+  end if;
+
+  insert into public.customer_balance_entries (
+    parent_id, amount, kind, note, created_by
+  ) values (
+    p_parent_id,
+    -v_amount,
+    'deduction',
+    nullif(btrim(coalesce(p_note, '')), ''),
+    p_created_by
+  )
+  returning id into v_id;
+
+  return v_id;
+end;
+$$;
+
 revoke all on function public.spend_customer_balance(uuid, numeric, text) from public, anon, authenticated;
 revoke all on function public.restore_customer_balance_entry(uuid) from public, anon, authenticated;
 revoke all on function public.restore_customer_balance_checkout(uuid) from public, anon, authenticated;
 revoke all on function public.restore_customer_balance_payment(uuid) from public, anon, authenticated;
 revoke all on function public.grant_customer_balance(uuid, numeric, text, uuid, uuid) from public, anon, authenticated;
+revoke all on function public.deduct_customer_balance(uuid, numeric, text, uuid) from public, anon, authenticated;
 
 grant execute on function public.spend_customer_balance(uuid, numeric, text) to service_role;
 grant execute on function public.restore_customer_balance_entry(uuid) to service_role;
 grant execute on function public.restore_customer_balance_checkout(uuid) to service_role;
 grant execute on function public.restore_customer_balance_payment(uuid) to service_role;
 grant execute on function public.grant_customer_balance(uuid, numeric, text, uuid, uuid) to service_role;
+grant execute on function public.deduct_customer_balance(uuid, numeric, text, uuid) to service_role;

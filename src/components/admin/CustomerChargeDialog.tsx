@@ -31,6 +31,7 @@ import {
   type ClassScheduleChoice,
   type PaymentLinkClass,
 } from "@/lib/admin/paymentLinks";
+import { InstallmentsField } from "@/components/admin/InstallmentsField";
 import { PaymentLinkResult } from "@/components/admin/PaymentLinkResult";
 import { receiptLabelNote, type ReceiptLabelOption } from "@/lib/receipt-labels";
 import { createClient } from "@/lib/supabase/client";
@@ -108,6 +109,7 @@ export function CustomerChargeCard({
   const [linkUrl, setLinkUrl] = useState<string | null>(null);
   const [linkAmount, setLinkAmount] = useState(0);
   const [linkSubject, setLinkSubject] = useState<string | null>(null);
+  const [installments, setInstallments] = useState("1");
   const [open, setOpen] = useState(false);
 
   useEffect(() => {
@@ -128,6 +130,7 @@ export function CustomerChargeCard({
     setPurchasedTitle(null);
     setLinkUrl(null);
     setLinkSubject(null);
+    setInstallments("1");
     setError(null);
     setDone(null);
     setSaving(false);
@@ -277,6 +280,7 @@ export function CustomerChargeCard({
     setPurchasedTitle(null);
     setLinkUrl(null);
     setLinkSubject(null);
+    setInstallments("1");
     setError(null);
     setDone(null);
   }
@@ -332,6 +336,7 @@ export function CustomerChargeCard({
           method,
           weeklySlotId: slotId || null,
           sessionId: sessionId || null,
+          installments: isCard ? installments : null,
         })
       : selectedProduct
         ? await purchaseProductForCustomer({
@@ -349,6 +354,7 @@ export function CustomerChargeCard({
             receiptLabelId: labelId || null,
             description,
             customText,
+            installments: isCard ? installments : null,
           })
         : await createCustomerCharge({
             parentId: customer.id,
@@ -357,6 +363,7 @@ export function CustomerChargeCard({
             receiptLabelId: labelId || null,
             description,
             customText,
+            installments: isCard ? installments : null,
           });
     setSaving(false);
     setPendingMode(null);
@@ -438,6 +445,7 @@ export function CustomerChargeCard({
                 amount={linkAmount}
                 phone={customer.phone}
                 subject={linkSubject}
+                installments={Number(installments)}
               />
             ) : (
               <p className="text-sm leading-relaxed text-ink-700">
@@ -659,6 +667,15 @@ export function CustomerChargeCard({
                 ))}
               </Select>
             </Field>
+
+            {isCard && (
+              <InstallmentsField
+                id={fieldId("installments")}
+                value={installments}
+                disabled={saving}
+                onChange={setInstallments}
+              />
+            )}
 
             <Field
               label="תיאור החיוב"

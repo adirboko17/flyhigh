@@ -28,6 +28,29 @@ export function installmentOptions(
   return { min: 1, max: n, selected: n };
 }
 
+/**
+ * בחירה ידנית ביצירת לינק: עד N תשלומים, ו-N מסומן בדף קארדקום.
+ * 1 נשאר תשלום בודד.
+ */
+export function linkInstallmentOptions(
+  count: number | string | null | undefined
+): InstallmentOptions | null {
+  const n = Math.floor(Number(count));
+  if (!Number.isFinite(n) || n < 1 || n > CARDCOM_MAX_INSTALLMENTS) return null;
+  return { min: 1, max: n, selected: n };
+}
+
+/** מספר התשלומים שנשמר על סשן סליקה פתוח, כדי לא למחזר לינק עם כמות אחרת. */
+export function readLinkInstallments(raw: unknown): number | null {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
+  if (!("linkInstallments" in raw)) return null;
+  const n = Math.floor(
+    Number((raw as { linkInstallments?: unknown }).linkInstallments)
+  );
+  if (!Number.isFinite(n) || n < 1 || n > CARDCOM_MAX_INSTALLMENTS) return null;
+  return n;
+}
+
 export function planInstallmentsMax(input: {
   kind: PlanKind;
   programKind?: ProgramKind | null;

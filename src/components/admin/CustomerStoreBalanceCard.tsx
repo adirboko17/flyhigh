@@ -8,12 +8,14 @@ import { Field, Input, Textarea } from "@/components/ui/Input";
 import {
   addManualCustomerBalance,
   loadCustomerBalanceEntries,
+  removeManualCustomerBalance,
   type CustomerBalanceEntry,
 } from "@/lib/admin/customerBalanceActions";
 import { formatCurrency, formatDate } from "@/utils/format";
 
 function entryLabel(kind: string) {
   if (kind === "grant") return "הוספה";
+  if (kind === "deduction") return "הסרה";
   if (kind === "spend") return "שימוש ברכישה";
   if (kind === "reversal") return "ביטול";
   return "תנועה";
@@ -31,6 +33,7 @@ export function CustomerStoreBalanceCard({
   const router = useRouter();
   const [amount, setAmount] = useState("");
   const [note, setNote] = useState("");
+  const [mode, setMode] = useState<"add" | "remove">("add");
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [saved, setSaved] = useState(false);
@@ -41,6 +44,7 @@ export function CustomerStoreBalanceCard({
   useEffect(() => {
     setAmount("");
     setNote("");
+    setMode("add");
     setError(null);
     setSaved(false);
   }, [parentId]);
@@ -65,6 +69,7 @@ export function CustomerStoreBalanceCard({
   }, [parentId, historyKey]);
 
   async function submit() {
+    const removing = mode === "remove";
     const trimmed = amount.trim().replace(/₪/g, "").replace(/\s/g, "");
     const normalized = trimmed.includes(".")
       ? trimmed.replace(/,/g, "")
@@ -74,9 +79,17 @@ export function CustomerStoreBalanceCard({
       setSaved(false);
       return;
     }
+    if (removing && Number(normalized) - shownBalance > 0.001) {
+      setError(`אפשר להסיר עד ${formatCurrency(shownBalance)}.`);
+      setSaved(false);
+      return;
+    }
+    const formatted = formatCurrency(Number(normalized));
     if (
       !window.confirm(
-        `להוסיף ${formatCurrency(Number(normalized))} ליתרה של ${parentName}? הלקוח יוכל להשתמש בסכום ברכישה באתר.`
+        removing
+          ? `להסיר ${formatted} מהיתרה של ${parentName}?`
+          : `להוסיף ${formatted} ליתרה של ${parentName}? הלקוח יוכל להשתמש בסכום ברכישה באתר.`
       )
     ) {
       return;
@@ -85,11 +98,17 @@ export function CustomerStoreBalanceCard({
     setSaving(true);
     setError(null);
     setSaved(false);
-    const result = await addManualCustomerBalance({
-      parentId,
-      amount: normalized,
-      note,
-    });
+    const result = removing
+      ? await removeManualCustomerBalance({
+          parentId,
+          amount: normalized,
+          note,
+        })
+      : await addManualCustomerBalance({
+          parentId,
+          amount: normalized,
+          note,
+        });
     setSaving(false);
     if (!result.success) {
       setError(result.error);
@@ -115,12 +134,48 @@ export function CustomerStoreBalanceCard({
           </p>
           <p className="mt-1 text-sm text-ink-500">
             הלקוח יכול להשתמש ביתרה ברכישה באתר. היא יורדת מהסכום, ואת מה שנשאר
-            משלמים באמצעי שהוא בוחר. הוספה ידנית לא מפיקה חשבונית ולא רושמת תשלום.
+            משלמים באמצעי שהוא בוחר. הוספה והסרה ידניות לא מפיקות חשבונית ולא
+            רושמות תשלום.
           </p>
         </div>
 
         <div className="space-y-3 rounded-xl border border-ink-200 bg-ink-50/70 p-3">
-          <Field label="סכום להוספה" htmlFor={`balance-amount-${parentId}`} required>
+          <div className="grid grid-cols-2 gap-2">
+            <Button
+              type="button"
+              size="sm"
+              variant={mode === "add" ? "primary" : "outline"}
+              onClick={() => {
+                setMode("add");
+                setSaved(false);
+                setError(null);
+              }}
+            >
+              הוספה
+            </Button>
+            <Button
+              type="button"
+              size="sm"
+              variant={mode === "remove" ? "primary" : "outline"}
+              onClick={() => {
+                setMode("remove");
+                setSaved(false);
+                setError(null);
+              }}
+            >
+              הסרה
+            </Button>
+          </div>
+          <Field
+            label={mode === "remove" ? "סכום להסרה" : "סכום להוספה"}
+            htmlFor={`balance-amount-${parentId}`}
+            hint={
+              mode === "remove"
+                ? `אפשר להסיר עד ${formatCurrency(shownBalance)}.`
+                : undefined
+            }
+            required
+          >
             <Input
               id={`balance-amount-${parentId}`}
               inputMode="decimal"
@@ -136,13 +191,17 @@ export function CustomerStoreBalanceCard({
           <Field
             label="הערה"
             htmlFor={`balance-note-${parentId}`}
-            hint="לא חובה. נשמרת רק לצוות, כדי שיהיה ברור למה ניתנה היתרה."
+            hint="לא חובה. נשמרת רק לצוות."
           >
             <Textarea
               id={`balance-note-${parentId}`}
               rows={2}
               value={note}
-              placeholder="לדוגמה: פיצוי על ביטול שיעור"
+              placeholder={
+                mode === "remove"
+                  ? "לדוגמה: תיקון סכום שגוי"
+                  : "לדוגמה: פיצוי על ביטול שיעור"
+              }
               onChange={(event) => {
                 setNote(event.target.value);
                 setSaved(false);
@@ -156,15 +215,28 @@ export function CustomerStoreBalanceCard({
           )}
           <div className="flex items-center justify-between gap-3">
             <p className="text-xs text-ink-500">
-              {saved ? "היתרה נוספה ללקוח" : "הסכום יתווסף ליתרה הקיימת"}
+              {saved
+                ? mode === "remove"
+                  ? "הסכום הוסר מהיתרה"
+                  : "היתרה נוספה ללקוח"
+                : mode === "remove"
+                  ? "הסכום ירד מהיתרה הקיימת"
+                  : "הסכום יתווסף ליתרה הקיימת"}
             </p>
             <Button
               type="button"
               size="sm"
+              variant={mode === "remove" ? "danger" : "primary"}
               onClick={() => void submit()}
               disabled={saving || !amount.trim()}
             >
-              {saving ? "מוסיף..." : "הוספת יתרה"}
+              {saving
+                ? mode === "remove"
+                  ? "מסיר..."
+                  : "מוסיף..."
+                : mode === "remove"
+                  ? "הסרת יתרה"
+                  : "הוספת יתרה"}
             </Button>
           </div>
         </div>

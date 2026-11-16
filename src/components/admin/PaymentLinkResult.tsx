@@ -20,11 +20,13 @@ export function PaymentLinkResult({
   amount,
   phone,
   subject,
+  installments,
 }: {
   url: string;
   amount: number;
   phone?: string | null;
   subject?: string | null;
+  installments?: number | null;
 }) {
   const [copied, setCopied] = useState(false);
   const label = subject?.trim();
@@ -43,8 +45,13 @@ export function PaymentLinkResult({
   return (
     <div className="space-y-3 rounded-2xl border border-brand-100 bg-brand-50/60 px-4 py-3">
       <p className="text-sm leading-relaxed text-ink-700">
-        הלינק מוכן. הלקוח מזין את הכרטיס אצלו, וברגע שהתשלום עובר החיוב מסומן
-        כשולם.
+        הלינק מוכן
+        {installments != null && installments >= 2
+          ? ` ל-${installments} תשלומים`
+          : installments === 1
+            ? " לתשלום אחד"
+            : ""}
+        . הלקוח מזין את הכרטיס אצלו, וברגע שהתשלום עובר החיוב מסומן כשולם.
       </p>
       <input
         readOnly

@@ -11,6 +11,7 @@ import { Field, Input, Select } from "@/components/ui/Input";
 import { Modal } from "@/components/ui/Modal";
 import { Icon } from "@/components/icons/Icon";
 import { IncomeClassSelect } from "@/components/admin/IncomeClassSelect";
+import { InstallmentsField } from "@/components/admin/InstallmentsField";
 import { PaymentLinkResult } from "@/components/admin/PaymentLinkResult";
 import type { IncomeClassOption } from "@/lib/admin/incomeClasses";
 import { assignPaymentIncomeClass } from "@/lib/admin/incomeClassActions";
@@ -904,6 +905,7 @@ function ChargeReceiptDialog({
   const [note, setNote] = useState("");
   const [localError, setLocalError] = useState<string | null>(null);
   const [paymentLink, setPaymentLink] = useState<string | null>(null);
+  const [installments, setInstallments] = useState("1");
 
   useEffect(() => {
     setAmount(open ? String(charge.remaining) : "");
@@ -911,6 +913,7 @@ function ChargeReceiptDialog({
     setNote("");
     setLocalError(null);
     setPaymentLink(null);
+    setInstallments("1");
   }, [charge.id, charge.remaining, open]);
 
   const busy = disabled || busyId !== null;
@@ -995,6 +998,7 @@ function ChargeReceiptDialog({
       const result = await startCollectionCardcomCheckout({
         paymentId: charge.id,
         amount: value,
+        installments,
       });
       onBusy(null);
       if (!result.success || !result.checkoutUrl) {
@@ -1121,6 +1125,12 @@ function ChargeReceiptDialog({
                     required
                   />
                 </Field>
+                <InstallmentsField
+                  id={`collection-installments-${charge.id}`}
+                  value={installments}
+                  disabled={busy}
+                  onChange={setInstallments}
+                />
                 <p className="text-xs leading-relaxed text-ink-500">
                   הלינק נשלח ללקוח. הוא מזין את הכרטיס בעצמו, והחיוב מסומן
                   כשולם ברגע שהתשלום עובר.
@@ -1131,6 +1141,7 @@ function ChargeReceiptDialog({
                     amount={Number(amount)}
                     phone={customerPhone}
                     subject={charge.subject}
+                    installments={Number(installments)}
                   />
                 )}
               </>

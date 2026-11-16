@@ -96,6 +96,7 @@ export async function createClassOfficeCharge(input: {
   method: CollectionPaymentMethod;
   weeklySlotId?: string | null;
   sessionId?: string | null;
+  installments?: number | string | null;
 }): Promise<
   { success: true; checkoutUrl?: string } | { success: false; error: string }
 > {
@@ -129,6 +130,8 @@ export async function createClassOfficeCharge(input: {
     weeklySlotId: input.weeklySlotId,
     sessionId: input.sessionId,
     officeCollection: input.method === "credit_card",
+    installmentsCount:
+      input.method === "credit_card" ? input.installments : null,
   });
 
   if (!result.success) return result;

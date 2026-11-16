@@ -124,6 +124,9 @@ export async function startCardcomCheckout(input: {
       description: input.description,
       status: "pending",
       coupon_redemption_id: input.couponRedemptionId ?? null,
+      raw_result: input.installments
+        ? { linkInstallments: input.installments.max }
+        : null,
     })
     .select("id")
     .single();

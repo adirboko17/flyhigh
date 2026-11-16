@@ -16,6 +16,7 @@ import {
   syncEnrollmentPaymentStatus,
   type PaymentSplitPart,
 } from "@/lib/payments/splitParts";
+import { linkInstallmentOptions } from "@/lib/finance/installments";
 import {
   classInstallmentOptions,
   classSlotPeriodPrice,
@@ -73,6 +74,8 @@ type AssignCore = {
   splits?: { method: string; amount: number | string }[] | null;
   /** אשראי שנשלח כלינק נשאר בגבייה עד התשלום. */
   officeCollection?: boolean;
+  /** כשמועבר — דורס את מספר התשלומים של החוג בדף קארדקום. */
+  installmentsCount?: number | string | null;
 };
 
 function isAllowedMethod(value: string): value is AssignChargeMethod {
@@ -155,6 +158,21 @@ async function runAssignment(input: AssignCore): Promise<AssignResult> {
     resolveClassParticipants(input.childIds, Boolean(input.includeSelf));
   if (participants.length === 0) {
     return { success: false, error: "נא לבחור לפחות מתאמן או מתאמנת." };
+  }
+
+  const chosenInstallments =
+    input.installmentsCount == null || input.installmentsCount === ""
+      ? undefined
+      : linkInstallmentOptions(input.installmentsCount);
+  if (
+    input.installmentsCount != null &&
+    input.installmentsCount !== "" &&
+    !chosenInstallments
+  ) {
+    return {
+      success: false,
+      error: "מספר התשלומים צריך להיות בין 1 ל-12.",
+    };
   }
 
   const total = round2(Math.max(0, Number(input.amount) || 0));
@@ -475,10 +493,9 @@ async function runAssignment(input: AssignCore): Promise<AssignResult> {
           includeSelf,
           adminAssigned: true,
         },
-        installments: classInstallmentOptions(
-          cls.billing_months,
-          cls.installments_max
-        ),
+        installments:
+          chosenInstallments ??
+          classInstallmentOptions(cls.billing_months, cls.installments_max),
       });
 
       if (!charge.success || !charge.redirectUrl) {

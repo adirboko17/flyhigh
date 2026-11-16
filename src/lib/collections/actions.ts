@@ -33,6 +33,10 @@ import {
   splitPartsMatchTotal,
   syncEnrollmentPaymentStatus,
 } from "@/lib/payments/splitParts";
+import {
+  linkInstallmentOptions,
+  readLinkInstallments,
+} from "@/lib/finance/installments";
 import { getPaymentProvider } from "@/lib/integrations/payments";
 import { createAdminClient } from "@/lib/supabase/admin";
 import { createClient } from "@/lib/supabase/server";
@@ -1412,6 +1416,8 @@ export async function startCollectionCardcomCheckout(input: {
   paymentId: string;
   /** ברירת המחדל היא היתרה. סכום קטן יותר נשאר כחוב פתוח אחרי התשלום. */
   amount?: number | string | null;
+  /** כמה תשלומים ייפתחו בדף קארדקום. בלי ערך — תשלום אחד. */
+  installments?: number | string | null;
 }): Promise<CollectionActionResult> {
   const profile = await requireAdminProfile();
   if (!profile) return NOT_ALLOWED;
@@ -1453,18 +1459,36 @@ export async function startCollectionCardcomCheckout(input: {
     amount = parsed;
   }
 
+  const installmentPlan =
+    input.installments == null || input.installments === ""
+      ? null
+      : linkInstallmentOptions(input.installments);
+  if (
+    input.installments != null &&
+    input.installments !== "" &&
+    !installmentPlan
+  ) {
+    return {
+      success: false,
+      error: "מספר התשלומים צריך להיות בין 1 ל-12.",
+    };
+  }
+
   if (loaded.charge.checkout_id) {
     const admin = createAdminClient();
     const { data: existing } = await admin
       .from("payment_checkouts")
-      .select("id, status, amount, payment_url, low_profile_id")
+      .select("id, status, amount, payment_url, low_profile_id, raw_result")
       .eq("id", loaded.charge.checkout_id)
       .maybeSingle();
     const sameAmount =
       existing?.payment_url &&
       Math.abs(Number(existing.amount) - amount) <= 0.05;
+    const sameInstallments =
+      !installmentPlan ||
+      readLinkInstallments(existing?.raw_result) === installmentPlan.max;
     const pageStillOpen =
-      sameAmount && existing?.low_profile_id
+      sameAmount && sameInstallments && existing?.low_profile_id
         ? await isLowProfilePageOpen(existing.low_profile_id)
         : false;
     if (
@@ -1487,6 +1511,7 @@ export async function startCollectionCardcomCheckout(input: {
     paymentIds: [loaded.charge.id],
     metadata: { collections: true },
     allowPartial: amount + 0.05 < remaining,
+    installments: installmentPlan,
   });
 
   if (!charge.success || !charge.redirectUrl) {
@@ -1580,6 +1605,7 @@ export async function createCustomerCharge(input: {
   receiptLabelId: string | null;
   description: string;
   customText: string;
+  installments?: number | string | null;
 }): Promise<CollectionActionResult> {
   const profile = await requireAdminProfile();
   if (!profile) return NOT_ALLOWED;
@@ -1661,6 +1687,7 @@ export async function createCustomerCharge(input: {
   if (input.method === "credit_card") {
     const checkout = await startCollectionCardcomCheckout({
       paymentId: created.id,
+      installments: input.installments,
     });
     if (!checkout.success || !checkout.checkoutUrl) {
       await supabase.from("payments").delete().eq("id", created.id);

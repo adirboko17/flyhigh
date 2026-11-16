@@ -3,6 +3,7 @@
 import { revalidatePath } from "next/cache";
 import { getSessionProfile } from "@/lib/auth";
 import {
+  deductCustomerBalance,
   grantCustomerBalance,
   roundMoney,
 } from "@/lib/payments/checkoutBalance";
@@ -121,6 +122,68 @@ export async function addManualCustomerBalance(input: {
       return { success: false, error: message };
     }
     return { success: false, error: "הוספת היתרה נכשלה. נסו שוב." };
+  }
+
+  const { data: rows } = await access.admin
+    .from("customer_balance_entries")
+    .select("amount")
+    .eq("parent_id", parent.id);
+  const balance = roundMoney(
+    (rows ?? []).reduce((sum, row) => sum + Number(row.amount), 0)
+  );
+
+  revalidatePath("/admin/customers");
+  revalidatePath("/parent/dashboard");
+  return { success: true, balance };
+}
+
+/** מוריד יתרה שניתנה בטעות. לא נוגע בחשבונית ולא בתשלום. */
+export async function removeManualCustomerBalance(input: {
+  parentId: string;
+  amount: string;
+  note: string;
+}): Promise<ManualBalanceResult> {
+  const access = await requireAdmin();
+  if (!access.ok) return { success: false, error: access.error };
+
+  const amount = parseMoney(input.amount);
+  if (amount === null) {
+    return { success: false, error: "נא להזין סכום חיובי, עד שתי ספרות אחרי הנקודה." };
+  }
+  if (amount > MAX_MANUAL_GRANT) {
+    return {
+      success: false,
+      error: `אפשר להסיר עד ${MAX_MANUAL_GRANT.toLocaleString("he-IL")} ₪ בפעולה אחת.`,
+    };
+  }
+
+  const note = input.note.trim();
+  if (note.length > 400) {
+    return { success: false, error: "ההערה ארוכה מדי." };
+  }
+
+  const { data: parent } = await access.admin
+    .from("profiles")
+    .select("id, role")
+    .eq("id", input.parentId)
+    .maybeSingle();
+  if (!parent || parent.role !== "parent") {
+    return { success: false, error: "הלקוח לא נמצא." };
+  }
+
+  try {
+    await deductCustomerBalance({
+      parentId: parent.id,
+      amount,
+      note: note || "הסרה ידנית",
+      createdBy: access.profile.id,
+    });
+  } catch (error) {
+    const message = error instanceof Error ? error.message : "";
+    if (message && !message.includes("הסרת היתרה נכשלה")) {
+      return { success: false, error: message };
+    }
+    return { success: false, error: "הסרת היתרה נכשלה. נסו שוב." };
   }
 
   const { data: rows } = await access.admin
