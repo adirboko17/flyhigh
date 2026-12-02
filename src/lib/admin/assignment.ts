@@ -76,6 +76,8 @@ type AssignCore = {
   officeCollection?: boolean;
   /** כשמועבר — דורס את מספר התשלומים של החוג בדף קארדקום. */
   installmentsCount?: number | string | null;
+  /** באשראי: הסכום בסליקה עכשיו. קטן מהסכום המלא — היתרה נשארת בגבייה. */
+  chargeNow?: number | string | null;
 };
 
 function isAllowedMethod(value: string): value is AssignChargeMethod {
@@ -176,6 +178,26 @@ async function runAssignment(input: AssignCore): Promise<AssignResult> {
   }
 
   const total = round2(Math.max(0, Number(input.amount) || 0));
+  let payableNow: number | null = null;
+  if (input.chargeNow != null && input.chargeNow !== "") {
+    const now = round2(Number(input.chargeNow));
+    if (!Number.isFinite(now) || now <= 0) {
+      return { success: false, error: "נא להזין סכום לחיוב עכשיו." };
+    }
+    if (now - total > 0.05) {
+      return {
+        success: false,
+        error: "אי אפשר לחייב עכשיו יותר מהסכום המלא.",
+      };
+    }
+    if (splitParts) {
+      return {
+        success: false,
+        error: "אי אפשר לחייב חלק מהסכום כשיש פיצול תשלום.",
+      };
+    }
+    payableNow = now;
+  }
   const phonePaid = input.method === "paid";
   if (phonePaid && splitParts) {
     return { success: false, error: "אי אפשר לפצל תשלום שכבר סומן כשולם." };
@@ -481,17 +503,40 @@ async function runAssignment(input: AssignCore): Promise<AssignResult> {
               .reduce((sum, part) => sum + part.amount, 0)
           : total
       );
+      const checkoutAmount = payableNow ?? cardAmount;
+      if (checkoutAmount - cardAmount > 0.05) {
+        await supabase
+          .from("payments")
+          .delete()
+          .in(
+            "id",
+            createdPayments.map((payment) => payment.id)
+          );
+        await supabase
+          .from("enrollments")
+          .delete()
+          .in(
+            "id",
+            created.map((enrollment) => enrollment.id)
+          );
+        return {
+          success: false,
+          error: "אי אפשר לחייב עכשיו יותר מהסכום המלא.",
+        };
+      }
       const charge = await getPaymentProvider().createCharge({
-        amount: cardAmount,
+        amount: checkoutAmount,
         description: chargeDescription,
         parentId: input.parentId,
         method: "credit_card",
         paymentIds: cardPayments.map((payment) => payment.id),
+        allowPartial: checkoutAmount + 0.05 < cardAmount,
         metadata: {
           classId: input.classId,
           childIds,
           includeSelf,
           adminAssigned: true,
+          collections: checkoutAmount + 0.05 < cardAmount,
         },
         installments:
           chosenInstallments ??

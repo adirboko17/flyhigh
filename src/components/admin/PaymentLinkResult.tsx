@@ -21,15 +21,19 @@ export function PaymentLinkResult({
   phone,
   subject,
   installments,
+  openBalance,
 }: {
   url: string;
   amount: number;
   phone?: string | null;
   subject?: string | null;
   installments?: number | null;
+  /** יתרה שנשארת בגבייה אחרי תשלום הלינק. */
+  openBalance?: number | null;
 }) {
   const [copied, setCopied] = useState(false);
   const label = subject?.trim();
+  const balanceLeft = openBalance != null && openBalance > 0.05;
   const message = `שלום, מצורף קישור לתשלום${label ? ` עבור ${label}` : ""} על סך ${formatCurrency(amount)}:\n${url}`;
   const whatsapp = phone ? whatsappHref(phone, message) : null;
 
@@ -51,7 +55,10 @@ export function PaymentLinkResult({
           : installments === 1
             ? " לתשלום אחד"
             : ""}
-        . הלקוח מזין את הכרטיס אצלו, וברגע שהתשלום עובר החיוב מסומן כשולם.
+        .{" "}
+        {balanceLeft
+          ? `הלקוח משלם עכשיו ${formatCurrency(amount)}. אחרי התשלום יישאר חוב של ${formatCurrency(openBalance)} בגבייה.`
+          : "הלקוח מזין את הכרטיס אצלו, וברגע שהתשלום עובר החיוב מסומן כשולם."}
       </p>
       <input
         readOnly

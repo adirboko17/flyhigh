@@ -51,6 +51,8 @@ type PurchaseInput = {
   description: string;
   customText: string;
   installments?: number | string | null;
+  /** באשראי: הסכום בלינק. קטן מהסכום המלא — היתרה נשארת בגבייה. */
+  chargeNow?: number | string | null;
 };
 
 type LoadedPurchase = {
@@ -284,6 +286,25 @@ export async function purchaseProductForCustomer(
   }
   if (amount > 99_999_999.99) {
     return { success: false, error: "הסכום גבוה מדי." };
+  }
+
+  let chargeNow = amount;
+  if (
+    input.method === "credit_card" &&
+    input.chargeNow != null &&
+    input.chargeNow !== ""
+  ) {
+    const parsedNow = parseAmount(input.chargeNow);
+    if (parsedNow === null || parsedNow <= 0) {
+      return { success: false, error: "נא להזין סכום לחיוב עכשיו." };
+    }
+    if (parsedNow - amount > 0.05) {
+      return {
+        success: false,
+        error: "אי אפשר לחייב עכשיו יותר מהסכום המלא.",
+      };
+    }
+    chargeNow = parsedNow;
   }
 
   const chosenInstallments =
@@ -537,12 +558,13 @@ export async function purchaseProductForCustomer(
 
   if (input.method === "credit_card") {
     const charge = await getPaymentProvider().createCharge({
-      amount,
+      amount: chargeNow,
       description: clip(customText || receiptDescription),
       parentId: parent.id,
       method: "credit_card",
       paymentIds: [payment.id],
       metadata: { collections: true, adminAssigned: true },
+      allowPartial: chargeNow + 0.05 < amount,
       installments:
         chosenInstallments ??
         planInstallmentOptions({

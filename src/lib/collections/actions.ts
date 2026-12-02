@@ -1606,6 +1606,8 @@ export async function createCustomerCharge(input: {
   description: string;
   customText: string;
   installments?: number | string | null;
+  /** באשראי: הסכום בלינק. קטן מהסכום המלא — היתרה נשארת בגבייה. */
+  chargeNow?: number | string | null;
 }): Promise<CollectionActionResult> {
   const profile = await requireAdminProfile();
   if (!profile) return NOT_ALLOWED;
@@ -1687,6 +1689,7 @@ export async function createCustomerCharge(input: {
   if (input.method === "credit_card") {
     const checkout = await startCollectionCardcomCheckout({
       paymentId: created.id,
+      amount: input.chargeNow,
       installments: input.installments,
     });
     if (!checkout.success || !checkout.checkoutUrl) {

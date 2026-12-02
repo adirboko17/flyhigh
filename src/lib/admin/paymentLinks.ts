@@ -97,6 +97,8 @@ export async function createClassOfficeCharge(input: {
   weeklySlotId?: string | null;
   sessionId?: string | null;
   installments?: number | string | null;
+  /** באשראי: הסכום בלינק. קטן מהסכום המלא — היתרה נשארת בגבייה. */
+  chargeNow?: number | string | null;
 }): Promise<
   { success: true; checkoutUrl?: string } | { success: false; error: string }
 > {
@@ -132,6 +134,7 @@ export async function createClassOfficeCharge(input: {
     officeCollection: input.method === "credit_card",
     installmentsCount:
       input.method === "credit_card" ? input.installments : null,
+    chargeNow: input.method === "credit_card" ? input.chargeNow : null,
   });
 
   if (!result.success) return result;
