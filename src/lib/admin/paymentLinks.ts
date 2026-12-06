@@ -1,13 +1,25 @@
 "use server";
 
+import { revalidatePath } from "next/cache";
 import { assignChildrenToClass } from "@/lib/admin/assignment";
 import { createAdminDataClient } from "@/lib/admin/dataClient";
+import { requireRole } from "@/lib/auth";
 import {
   dayLabel,
   isCollectionPaymentMethod,
   type CollectionPaymentMethod,
 } from "@/lib/constants";
+import {
+  enrollmentHoldsSeat,
+  type SeatEnrollment,
+} from "@/lib/enrollment/holdsSeat";
+import { resolveReceiptLabelForCheckout } from "@/lib/enrollment/receiptLabel";
+import { isCardcomConfigured } from "@/lib/integrations/cardcom";
+import { getPaymentProvider } from "@/lib/integrations/payments";
+import { syncEnrollmentPaymentStatus } from "@/lib/payments/splitParts";
+import { composeReceiptLine } from "@/lib/receipt-labels";
 import { todayInIsrael } from "@/lib/scheduling/monthGrid";
+import { createClient } from "@/lib/supabase/server";
 import { formatDateShort } from "@/utils/format";
 
 export type PaymentLinkClass = {
@@ -84,8 +96,212 @@ export async function listClassScheduleOptions(classId: string): Promise<{
   };
 }
 
+export type HeldClassRegistration = {
+  classId: string;
+  childId: string | null;
+};
+
+export type ClassOfficeChargeResult =
+  | { success: true; checkoutUrl?: string; existingRegistration?: boolean }
+  | { success: false; error: string };
+
+const CHARGE_TEXT_MAX = 120;
+
+type HeldEnrollmentRow = SeatEnrollment & {
+  id: string;
+  class_id: string | null;
+  child_id: string | null;
+  created_at: string;
+  classes: { booking_mode: string } | { booking_mode: string }[] | null;
+};
+
+const HELD_ENROLLMENT_SELECT =
+  "id, class_id, child_id, status, payment_status, admin_assigned, created_at, classes(booking_mode), payments(status, payment_method, external_reference, office_collection)";
+
+function round2(value: number) {
+  return Math.round(value * 100) / 100;
+}
+
+function parseChargeAmount(value: number | string) {
+  const amount = round2(typeof value === "number" ? value : Number(value));
+  if (!Number.isFinite(amount)) return null;
+  return amount;
+}
+
+function classBookingMode(row: HeldEnrollmentRow) {
+  const value = row.classes;
+  const one = Array.isArray(value) ? value[0] : value;
+  return one?.booking_mode ?? null;
+}
+
+function sameParticipant(
+  childId: string | null,
+  selectedChildId: string | null
+) {
+  return (childId ?? null) === (selectedChildId ?? null);
+}
+
+function revalidateClassCharge() {
+  revalidatePath("/admin/collections");
+  revalidatePath("/admin/finance");
+  revalidatePath("/admin/reports");
+  revalidatePath("/admin/customers");
+  revalidatePath("/parent/dashboard");
+}
+
+function heldRows(data: unknown) {
+  return (data ?? []) as HeldEnrollmentRow[];
+}
+
+/** הרשמות חוג שתופסות מקום. תור חדש לא נחשב הרשמה קיימת. */
+export async function listHeldClassEnrollments(
+  parentId: string
+): Promise<HeldClassRegistration[]> {
+  const supabase = await createAdminDataClient();
+  const { data } = await supabase
+    .from("enrollments")
+    .select(HELD_ENROLLMENT_SELECT)
+    .eq("parent_id", parentId)
+    .eq("type", "class")
+    .in("status", ["active", "pending"]);
+
+  const seen = new Set<string>();
+  const result: HeldClassRegistration[] = [];
+  for (const row of heldRows(data)) {
+    if (!row.class_id || classBookingMode(row) === "appointment") continue;
+    if (!enrollmentHoldsSeat(row)) continue;
+    const key = `${row.class_id}:${row.child_id ?? ""}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    result.push({ classId: row.class_id, childId: row.child_id });
+  }
+  return result;
+}
+
+async function findHeldClassEnrollment(
+  supabase: Awaited<ReturnType<typeof createClient>>,
+  input: { parentId: string; classId: string; childId: string | null }
+) {
+  const { data } = await supabase
+    .from("enrollments")
+    .select(HELD_ENROLLMENT_SELECT)
+    .eq("parent_id", input.parentId)
+    .eq("class_id", input.classId)
+    .eq("type", "class")
+    .in("status", ["active", "pending"])
+    .order("created_at", { ascending: false });
+
+  const matches = heldRows(data).filter(
+    (row) =>
+      classBookingMode(row) !== "appointment" &&
+      enrollmentHoldsSeat(row) &&
+      sameParticipant(row.child_id, input.childId)
+  );
+  matches.sort((a, b) => {
+    if (a.status === b.status) return 0;
+    return a.status === "active" ? -1 : 1;
+  });
+  return matches[0] ?? null;
+}
+
+/**
+ * חיוב נוסף על הרשמה קיימת — בלי הרשמה שנייה.
+ * ההרשמה נשארת, והכסף נספר על קטגוריית החוג.
+ */
+async function chargeExistingClassEnrollment(input: {
+  parentId: string;
+  enrollmentId: string;
+  classTitle: string;
+  amount: number;
+  method: CollectionPaymentMethod;
+  description: string;
+  customText: string;
+  receiptLabelId: string | null;
+}): Promise<ClassOfficeChargeResult> {
+  const supabase = await createClient();
+  const resolved = await resolveReceiptLabelForCheckout(
+    supabase,
+    input.receiptLabelId
+  );
+  if (!resolved.ok) return { success: false, error: resolved.error };
+
+  const receiptDescription =
+    resolved.description ?? (input.description || input.classTitle);
+  const line = composeReceiptLine({
+    base: receiptDescription,
+    customText: input.customText,
+    fallback: input.classTitle,
+  });
+
+  const { data: created, error } = await supabase
+    .from("payments")
+    .insert({
+      parent_id: input.parentId,
+      enrollment_id: input.enrollmentId,
+      amount: input.amount,
+      payment_method: input.method,
+      status: "pending",
+      office_collection: true,
+      receipt_label_id: resolved.labelId,
+      receipt_description: receiptDescription,
+      receipt_custom_text: input.customText || null,
+    })
+    .select("id")
+    .single();
+
+  if (error || !created) {
+    return { success: false, error: "יצירת החיוב נכשלה. נסו שוב." };
+  }
+
+  const paymentId = created.id;
+  await syncEnrollmentPaymentStatus(supabase, input.enrollmentId);
+
+  async function undo() {
+    await supabase.from("payments").delete().eq("id", paymentId);
+    await syncEnrollmentPaymentStatus(supabase, input.enrollmentId);
+  }
+
+  if (input.method === "credit_card") {
+    if (!isCardcomConfigured()) {
+      await undo();
+      return {
+        success: false,
+        error: "קארדקום אינו מוגדר — לא ניתן לחייב באשראי.",
+      };
+    }
+
+    const charge = await getPaymentProvider().createCharge({
+      amount: input.amount,
+      description: line,
+      parentId: input.parentId,
+      method: "credit_card",
+      paymentIds: [created.id],
+      metadata: { collections: true },
+    });
+
+    if (!charge.success || !charge.redirectUrl) {
+      await undo();
+      return {
+        success: false,
+        error: charge.error || "לא הצלחנו לפתוח את דף התשלום.",
+      };
+    }
+
+    revalidateClassCharge();
+    return {
+      success: true,
+      checkoutUrl: charge.redirectUrl,
+      existingRegistration: true,
+    };
+  }
+
+  revalidateClassCharge();
+  return { success: true, existingRegistration: true };
+}
+
 /**
  * רושם חוג על הלקוח ופותח דף תשלום של קארדקום.
+ * אם המתאמן כבר רשום לחוג, נפתח חיוב על ההרשמה הקיימת בלי הרשמה נוספת.
  * באשראי מוחזר לינק. בשאר האמצעים החיוב נפתח בגבייה.
  */
 export async function createClassOfficeCharge(input: {
@@ -96,9 +312,12 @@ export async function createClassOfficeCharge(input: {
   method: CollectionPaymentMethod;
   weeklySlotId?: string | null;
   sessionId?: string | null;
-}): Promise<
-  { success: true; checkoutUrl?: string } | { success: false; error: string }
-> {
+  description?: string;
+  customText?: string;
+  receiptLabelId?: string | null;
+}): Promise<ClassOfficeChargeResult> {
+  await requireRole("admin");
+
   if (!isCollectionPaymentMethod(input.method)) {
     return { success: false, error: "אמצעי התשלום שנבחר אינו תקין." };
   }
@@ -118,17 +337,69 @@ export async function createClassOfficeCharge(input: {
     };
   }
 
+  const amount = parseChargeAmount(input.amount);
+  if (amount === null || amount <= 0) {
+    return { success: false, error: "נא להזין סכום חיוב חיובי." };
+  }
+  if (amount > 99_999_999.99) {
+    return { success: false, error: "הסכום גבוה מדי." };
+  }
+
+  const description = (input.description ?? "").trim();
+  const customText = (input.customText ?? "").trim();
+  if (
+    description.length > CHARGE_TEXT_MAX ||
+    customText.length > CHARGE_TEXT_MAX
+  ) {
+    return {
+      success: false,
+      error: `התיאור והטקסט המותאם יכולים להכיל עד ${CHARGE_TEXT_MAX} תווים.`,
+    };
+  }
+
+  const supabase = await createClient();
+  const { data: cls } = await supabase
+    .from("classes")
+    .select("id, title, booking_mode")
+    .eq("id", input.classId)
+    .maybeSingle();
+
+  if (!cls) {
+    return { success: false, error: "החוג לא נמצא." };
+  }
+
+  if (cls.booking_mode !== "appointment") {
+    const existing = await findHeldClassEnrollment(supabase, {
+      parentId: input.parentId,
+      classId: input.classId,
+      childId: input.childId,
+    });
+    if (existing) {
+      return chargeExistingClassEnrollment({
+        parentId: input.parentId,
+        enrollmentId: existing.id,
+        classTitle: cls.title,
+        amount,
+        method: input.method,
+        description,
+        customText,
+        receiptLabelId: input.receiptLabelId ?? null,
+      });
+    }
+  }
+
   const result = await assignChildrenToClass({
     classId: input.classId,
     parentId: input.parentId,
     childIds: input.childId ? [input.childId] : [],
     includeSelf: !input.childId,
-    amount: Number(input.amount),
+    amount,
     method: classMethod,
     markPaid: false,
     weeklySlotId: input.weeklySlotId,
     sessionId: input.sessionId,
     officeCollection: input.method === "credit_card",
+    receiptLabelId: input.receiptLabelId,
   });
 
   if (!result.success) return result;

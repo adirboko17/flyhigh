@@ -28,7 +28,9 @@ import {
   createClassOfficeCharge,
   listClassesForPaymentLink,
   listClassScheduleOptions,
+  listHeldClassEnrollments,
   type ClassScheduleChoice,
+  type HeldClassRegistration,
   type PaymentLinkClass,
 } from "@/lib/admin/paymentLinks";
 import { PaymentLinkResult } from "@/components/admin/PaymentLinkResult";
@@ -87,6 +89,7 @@ export function CustomerChargeCard({
   const [labelsLoading, setLabelsLoading] = useState(true);
   const [products, setProducts] = useState<PurchaseProductOption[]>([]);
   const [classes, setClasses] = useState<PaymentLinkClass[]>([]);
+  const [held, setHeld] = useState<HeldClassRegistration[]>([]);
   const [productsLoading, setProductsLoading] = useState(true);
   const [slots, setSlots] = useState<ClassScheduleChoice[]>([]);
   const [sessions, setSessions] = useState<ClassScheduleChoice[]>([]);
@@ -108,6 +111,7 @@ export function CustomerChargeCard({
   const [linkUrl, setLinkUrl] = useState<string | null>(null);
   const [linkAmount, setLinkAmount] = useState(0);
   const [linkSubject, setLinkSubject] = useState<string | null>(null);
+  const [chargedExisting, setChargedExisting] = useState(false);
   const [open, setOpen] = useState(false);
 
   useEffect(() => {
@@ -128,6 +132,8 @@ export function CustomerChargeCard({
     setPurchasedTitle(null);
     setLinkUrl(null);
     setLinkSubject(null);
+    setChargedExisting(false);
+    setHeld([]);
     setError(null);
     setDone(null);
     setSaving(false);
@@ -143,7 +149,7 @@ export function CustomerChargeCard({
       setLabelsLoading(true);
       setProductsLoading(true);
       const supabase = createClient();
-      const [{ data }, productRows, classRows] = await Promise.all([
+      const [{ data }, productRows, classRows, heldRows] = await Promise.all([
         supabase
           .from("receipt_labels")
           .select("id, label, note")
@@ -152,11 +158,13 @@ export function CustomerChargeCard({
           .order("label", { ascending: true }),
         listProductsForCustomerPurchase().catch(() => []),
         listClassesForPaymentLink().catch(() => []),
+        listHeldClassEnrollments(customer.id).catch(() => []),
       ]);
       if (cancelled) return;
       setLabels(data ?? []);
       setProducts(productRows);
       setClasses(classRows);
+      setHeld(heldRows);
       setLabelsLoading(false);
       setProductsLoading(false);
     }
@@ -175,6 +183,23 @@ export function CustomerChargeCard({
     products.find((option) => option.key === productKey) ?? null;
   const selectedClass =
     classes.find((item) => `class:${item.id}` === productKey) ?? null;
+  const enrolledHere = selectedClass
+    ? held.some(
+        (row) =>
+          row.classId === selectedClass.id &&
+          (row.childId ?? "") === participantId
+      )
+    : false;
+
+  useEffect(() => {
+    if (!enrolledHere) return;
+    setAmount((current) => (current === suggestedAmount ? "" : current));
+    setSuggestedAmount((current) => (current ? "" : current));
+    setDescription((current) =>
+      current === autoDescription ? "" : current
+    );
+    setAutoDescription((current) => (current ? "" : current));
+  }, [enrolledHere, suggestedAmount, autoDescription]);
 
   useEffect(() => {
     if (!selectedClass || (!selectedClass.pickOneSlot && !selectedClass.appointment)) {
@@ -243,6 +268,10 @@ export function CustomerChargeCard({
     setError(null);
     const cls = classes.find((item) => `class:${item.id}` === key);
     if (cls) {
+      if (participantIsEnrolled(cls.id, participantId)) {
+        clearSuggestedCharge();
+        return;
+      }
       applySuggested(cls.title, cls.price);
       return;
     }
@@ -277,8 +306,22 @@ export function CustomerChargeCard({
     setPurchasedTitle(null);
     setLinkUrl(null);
     setLinkSubject(null);
+    setChargedExisting(false);
     setError(null);
     setDone(null);
+  }
+
+  function participantIsEnrolled(classId: string, childId: string) {
+    return held.some(
+      (row) => row.classId === classId && (row.childId ?? "") === childId
+    );
+  }
+
+  function clearSuggestedCharge() {
+    setAmount((current) => (current === suggestedAmount ? "" : current));
+    setSuggestedAmount("");
+    setDescription((current) => (current === autoDescription ? "" : current));
+    setAutoDescription("");
   }
 
   async function submit(mode: "checkout" | "link") {
@@ -310,7 +353,7 @@ export function CustomerChargeCard({
         return;
       }
     }
-    if (selectedClass?.pickOneSlot && !slotId) {
+    if (selectedClass?.pickOneSlot && !enrolledHere && !slotId) {
       setError("נא לבחור מועד לחוג.");
       return;
     }
@@ -330,8 +373,11 @@ export function CustomerChargeCard({
           childId: participantId || null,
           amount: value,
           method,
-          weeklySlotId: slotId || null,
+          weeklySlotId: enrolledHere ? null : slotId || null,
           sessionId: sessionId || null,
+          description,
+          customText,
+          receiptLabelId: labelId || null,
         })
       : selectedProduct
         ? await purchaseProductForCustomer({
@@ -374,6 +420,12 @@ export function CustomerChargeCard({
     }
 
     const title = selectedClass?.title ?? selectedProduct?.title ?? null;
+    const addedToExisting = Boolean(
+      result.success &&
+        "existingRegistration" in result &&
+        result.existingRegistration
+    );
+    setChargedExisting(addedToExisting);
     if (title) {
       setPurchasedTitle(title);
       onPurchased?.();
@@ -388,7 +440,12 @@ export function CustomerChargeCard({
       }
       setLinkUrl(result.checkoutUrl);
       setLinkAmount(value);
-      setLinkSubject(title || description.trim() || "חיוב");
+      setLinkSubject(
+        (addedToExisting && description.trim()) ||
+          title ||
+          description.trim() ||
+          "חיוב"
+      );
       setDone("link");
     } else if (result.checkoutUrl) {
       goToCheckout(result.checkoutUrl, tab);
@@ -433,15 +490,26 @@ export function CustomerChargeCard({
         {done ? (
           <div className="space-y-4">
             {done === "link" && linkUrl ? (
-              <PaymentLinkResult
-                url={linkUrl}
-                amount={linkAmount}
-                phone={customer.phone}
-                subject={linkSubject}
-              />
+              <div className="space-y-3">
+                {chargedExisting && (
+                  <p className="text-sm leading-relaxed text-ink-700">
+                    הלינק על ההרשמה הקיימת
+                    {purchasedTitle ? ` ב«${purchasedTitle}»` : ""}. לא נפתחה
+                    הרשמה חדשה, ואחרי התשלום הסכום נכנס להכנסות החוג.
+                  </p>
+                )}
+                <PaymentLinkResult
+                  url={linkUrl}
+                  amount={linkAmount}
+                  phone={customer.phone}
+                  subject={linkSubject}
+                />
+              </div>
             ) : (
               <p className="text-sm leading-relaxed text-ink-700">
-                {purchasedTitle
+                {chargedExisting
+                  ? `החיוב נוסף להרשמה הקיימת${purchasedTitle ? ` ב«${purchasedTitle}»` : ""}. לא נפתחה הרשמה חדשה, והסכום נכנס להכנסות החוג.`
+                  : purchasedTitle
                   ? done === "card"
                     ? `«${purchasedTitle}» נרשם על הלקוח. דף הסליקה נפתח — אפשר להזין שם את כרטיס האשראי. אם התשלום לא יושלם, ההרשמה נשארת אצלו כחיוב פתוח.`
                     : `«${purchasedTitle}» נרשם על הלקוח, והחיוב נפתח בעמוד הגבייה.`
@@ -468,15 +536,18 @@ export function CustomerChargeCard({
             className="space-y-4"
           >
             <p className="text-xs text-ink-500">
-              בחרו חוג, כרטיסייה, מנוי או כל שירות באתר, והסכום מתמלא מהמחיר.
-              באשראי אפשר להוציא לינק ולשלוח ללקוח.
+              {enrolledHere && selectedClass
+                ? `${participantId ? customer.children.find((child) => child.id === participantId)?.full_name ?? "המתאמן" : customer.full_name} כבר ב${selectedClass.title}. הסכום ייגבה על ההרשמה הקיימת וייכנס להכנסות החוג, בלי הרשמה נוספת.`
+                : "בחרו חוג, כרטיסייה, מנוי או כל שירות באתר, והסכום מתמלא מהמחיר. באשראי אפשר להוציא לינק ולשלוח ללקוח."}
             </p>
 
             <Field
               label="מה קונים"
               htmlFor={fieldId("product")}
               hint={
-                selectedProduct || selectedClass
+                enrolledHere
+                  ? "אפשר לשנות את הסכום להפרש. ההרשמה לחוג נשארת."
+                  : selectedProduct || selectedClass
                   ? "הרכישה נרשמת על הלקוח. הסכום מתמלא מהמחיר, ואפשר לשנות אותו."
                   : "בלי שירות זה חיוב כללי, בלי הרשמה."
               }
@@ -523,7 +594,16 @@ export function CustomerChargeCard({
                   id={fieldId("participant")}
                   value={participantId}
                   disabled={saving}
-                  onChange={(e) => setParticipantId(e.target.value)}
+                  onChange={(e) => {
+                    const next = e.target.value;
+                    setParticipantId(next);
+                    if (!selectedClass) return;
+                    if (participantIsEnrolled(selectedClass.id, next)) {
+                      clearSuggestedCharge();
+                      return;
+                    }
+                    applySuggested(selectedClass.title, selectedClass.price);
+                  }}
                 >
                   <option value="">{customer.full_name} (הלקוח)</option>
                   {customer.children.map((child) => (
@@ -535,7 +615,7 @@ export function CustomerChargeCard({
               </Field>
             )}
 
-            {selectedClass?.pickOneSlot && (
+            {selectedClass?.pickOneSlot && !enrolledHere && (
               <Field label="מועד" htmlFor={fieldId("slot")} required>
                 <Select
                   id={fieldId("slot")}
@@ -614,9 +694,11 @@ export function CustomerChargeCard({
               label="סכום לחיוב (₪)"
               htmlFor={fieldId("amount")}
               hint={
-                (selectedProduct || selectedClass) && suggestedAmount
-                  ? `מחיר המוצר: ${suggestedAmount} ₪`
-                  : undefined
+                enrolledHere
+                  ? "אפשר לרשום את ההפרש, לא את מחיר החוג המלא."
+                  : (selectedProduct || selectedClass) && suggestedAmount
+                    ? `מחיר המוצר: ${suggestedAmount} ₪`
+                    : undefined
               }
               required
             >
@@ -638,6 +720,8 @@ export function CustomerChargeCard({
               hint={
                 isCard
                   ? "יצירת לינק שולחת את הלקוח לדף התשלום. אפשר גם לפתוח את הסליקה כאן."
+                  : enrolledHere
+                  ? "החיוב נפתח על ההרשמה הקיימת. התשלום מושלם בעמוד הגבייה."
                   : selectedProduct || selectedClass
                     ? "הרכישה נרשמת על הלקוח עכשיו. התשלום מושלם בעמוד הגבייה."
                     : "החיוב ייפתח בעמוד הגבייה, ושם משלימים את הרישום."
@@ -674,7 +758,11 @@ export function CustomerChargeCard({
                 value={description}
                 maxLength={120}
                 disabled={saving}
-                placeholder="לדוגמה: שיעור פרטי בטלפון"
+                placeholder={
+                  enrolledHere
+                    ? "לדוגמה: הפרש אירובי 3 חודשים"
+                    : "לדוגמה: שיעור פרטי בטלפון"
+                }
                 onChange={(e) => setDescription(e.target.value)}
               />
             </Field>
