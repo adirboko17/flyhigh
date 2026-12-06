@@ -14,6 +14,7 @@ import { assignEnrollmentIncomeClass } from "@/lib/admin/incomeClassActions";
 import type { PlanBuyerKind, PlanBuyerRow } from "@/lib/admin/loadPlanBuyers";
 import { updatePlanBuyerDates } from "@/lib/admin/planBuyerDates";
 import { ENROLLMENT_PAYMENT_STATUS, ENROLLMENT_STATUS } from "@/lib/constants";
+import { addMonths } from "@/lib/scheduling/monthGrid";
 import { cn } from "@/utils/cn";
 import { formatDate } from "@/utils/format";
 
@@ -64,6 +65,13 @@ function BuyerDates({
   const [endsOn, setEndsOn] = useState(row.endsOn ?? "");
   const [purchasedOn, setPurchasedOn] = useState(row.purchasedOn);
 
+  function changeStart(value: string) {
+    setStartsOn(value);
+    const months = row.durationMonths ?? 0;
+    if (months < 1 || !/^\d{4}-\d{2}-\d{2}$/.test(value)) return;
+    setEndsOn(addMonths(value, months));
+  }
+
   if (row.kind === "pool_pass") {
     const dirty = purchasedOn !== row.purchasedOn;
     return (
@@ -104,7 +112,7 @@ function BuyerDates({
         label="תאריך התחלה"
         value={startsOn}
         disabled={disabled}
-        onChange={setStartsOn}
+        onChange={changeStart}
       />
       <DateField
         label="תאריך סיום"
@@ -112,6 +120,13 @@ function BuyerDates({
         disabled={disabled}
         onChange={setEndsOn}
       />
+      {row.durationMonths != null && row.durationMonths > 0 && (
+        <p className="w-full text-xs leading-relaxed text-ink-400">
+          {row.durationMonths === 1
+            ? "שינוי תאריך ההתחלה מעדכן את הסיום לחודש אחריו."
+            : `שינוי תאריך ההתחלה מעדכן את הסיום ל־${row.durationMonths} חודשים אחריו.`}
+        </p>
+      )}
       {dirty && (
         <Button type="submit" size="sm" variant="outline" disabled={disabled}>
           שמירה
