@@ -25,6 +25,7 @@ import {
   traineeNoun,
   type ClassGenderPolicy,
 } from "@/lib/class-audience";
+import { sendAbsenceNoticesForClass } from "@/lib/notifications/customerNoticeActions";
 import { todayInIsrael } from "@/lib/scheduling/monthGrid";
 import { cn } from "@/utils/cn";
 import type { Enums } from "@/types";
@@ -271,6 +272,11 @@ export function ClassAttendanceForm({
       await deleteQuery;
       if (rows.length > 0) {
         await supabase.from("attendance").insert(rows);
+      }
+      try {
+        await sendAbsenceNoticesForClass(classId);
+      } catch (error) {
+        console.error("[customer-notices]", error);
       }
     }
 

@@ -2,6 +2,7 @@
 
 import { revalidatePath } from "next/cache";
 import { createAdminDataClient } from "@/lib/admin/dataClient";
+import { membershipEndAfterStartChange } from "@/lib/admin/membershipDates";
 
 const ID =
   /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
@@ -68,7 +69,7 @@ export async function updatePlanBuyerDates(input: {
   const supabase = await createAdminDataClient();
   const { data, error: loadError } = await supabase
     .from("enrollments")
-    .select("id, type, programs(kind)")
+    .select("id, type, starts_on, ends_on, programs(kind, duration_months)")
     .eq("id", input.enrollmentId)
     .maybeSingle();
 
@@ -101,10 +102,17 @@ export async function updatePlanBuyerDates(input: {
   }
 
   const startsOn = input.startsOn?.trim() ?? "";
-  const endsOn = input.endsOn?.trim() ?? "";
+  const submittedEnd = input.endsOn?.trim() ?? "";
   if (!isCalendarDate(startsOn)) {
     return { success: false, error: "תאריך ההתחלה לא תקין." };
   }
+  const endsOn = membershipEndAfterStartChange({
+    previousStart: data.starts_on,
+    previousEnd: data.ends_on,
+    nextStart: startsOn,
+    nextEnd: submittedEnd,
+    durationMonths: program?.duration_months ?? 0,
+  });
   if (!isCalendarDate(endsOn)) {
     return { success: false, error: "תאריך הסיום לא תקין." };
   }

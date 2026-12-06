@@ -22,6 +22,8 @@ export type PlanBuyerRow = {
   startsOn: string | null;
   /** סיום תוקף המנוי (YYYY-MM-DD). */
   endsOn: string | null;
+  /** אורך המנוי בחודשים. בכרטיסייה אין אורך. */
+  durationMonths: number | null;
   paymentStatus: Enums<"enrollment_payment_status">;
   enrollmentStatus: Enums<"enrollment_status">;
   incomeClassId: string | null;
@@ -39,7 +41,7 @@ export async function loadPlanBuyers(): Promise<PlanBuyerRow[]> {
   const { data } = await supabase
     .from("enrollments")
     .select(
-      "id, type, status, payment_status, created_at, people_count, starts_on, ends_on, parent_id, profiles(full_name, phone), children(full_name), pool_passes(title, entries_count), programs(title, kind), payments(id, income_class_id, status, payment_method, external_reference, office_collection)"
+      "id, type, status, payment_status, created_at, people_count, starts_on, ends_on, parent_id, profiles(full_name, phone), children(full_name), pool_passes(title, entries_count), programs(title, kind, duration_months), payments(id, income_class_id, status, payment_method, external_reference, office_collection)"
     )
     .in("type", ["pool_pass", "program"])
     .order("created_at", { ascending: false });
@@ -73,6 +75,7 @@ export async function loadPlanBuyers(): Promise<PlanBuyerRow[]> {
     const child = asOne(row.children);
     const profile = asOne(row.profiles);
     const entries = row.people_count ?? pass?.entries_count ?? null;
+    const durationMonths = program?.duration_months ?? 0;
 
     rows.push({
       id: row.id,
@@ -100,6 +103,7 @@ export async function loadPlanBuyers(): Promise<PlanBuyerRow[]> {
       purchasedOn: israelDateOf(row.created_at),
       startsOn: row.starts_on,
       endsOn: row.ends_on,
+      durationMonths: kind === "membership" && durationMonths > 0 ? durationMonths : null,
       paymentStatus: row.payment_status,
       enrollmentStatus: row.status,
       incomeClassId: unique.size === 1 ? (classIds[0] ?? null) : null,

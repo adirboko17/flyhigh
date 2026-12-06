@@ -16,7 +16,10 @@ import {
   chargeDescriptionForCheckout,
   resolveReceiptLabelForCheckout,
 } from "@/lib/enrollment/receiptLabel";
-import { planInstallmentOptions } from "@/lib/finance/installments";
+import {
+  linkInstallmentOptions,
+  planInstallmentOptions,
+} from "@/lib/finance/installments";
 import { isCardcomConfigured } from "@/lib/integrations/cardcom";
 import { getPaymentProvider } from "@/lib/integrations/payments";
 import {
@@ -47,6 +50,9 @@ type PurchaseInput = {
   receiptLabelId: string | null;
   description: string;
   customText: string;
+  installments?: number | string | null;
+  /** באשראי: הסכום בלינק. קטן מהסכום המלא — היתרה נשארת בגבייה. */
+  chargeNow?: number | string | null;
 };
 
 type LoadedPurchase = {
@@ -280,6 +286,41 @@ export async function purchaseProductForCustomer(
   }
   if (amount > 99_999_999.99) {
     return { success: false, error: "הסכום גבוה מדי." };
+  }
+
+  let chargeNow = amount;
+  if (
+    input.method === "credit_card" &&
+    input.chargeNow != null &&
+    input.chargeNow !== ""
+  ) {
+    const parsedNow = parseAmount(input.chargeNow);
+    if (parsedNow === null || parsedNow <= 0) {
+      return { success: false, error: "נא להזין סכום לחיוב עכשיו." };
+    }
+    if (parsedNow - amount > 0.05) {
+      return {
+        success: false,
+        error: "אי אפשר לחייב עכשיו יותר מהסכום המלא.",
+      };
+    }
+    chargeNow = parsedNow;
+  }
+
+  const chosenInstallments =
+    input.installments == null || input.installments === ""
+      ? null
+      : linkInstallmentOptions(input.installments);
+  if (
+    input.method === "credit_card" &&
+    input.installments != null &&
+    input.installments !== "" &&
+    !chosenInstallments
+  ) {
+    return {
+      success: false,
+      error: "מספר התשלומים צריך להיות בין 1 ל-12.",
+    };
   }
 
   const description = input.description.trim();
@@ -517,19 +558,22 @@ export async function purchaseProductForCustomer(
 
   if (input.method === "credit_card") {
     const charge = await getPaymentProvider().createCharge({
-      amount,
+      amount: chargeNow,
       description: clip(customText || receiptDescription),
       parentId: parent.id,
       method: "credit_card",
       paymentIds: [payment.id],
       metadata: { collections: true, adminAssigned: true },
-      installments: planInstallmentOptions({
-        kind: input.kind,
-        programKind: loaded.programKind,
-        title: loaded.option.title,
-        entriesCount: loaded.entriesCount,
-        extraHalfHourPrice: loaded.extraHalfHourPrice,
-      }),
+      allowPartial: chargeNow + 0.05 < amount,
+      installments:
+        chosenInstallments ??
+        planInstallmentOptions({
+          kind: input.kind,
+          programKind: loaded.programKind,
+          title: loaded.option.title,
+          entriesCount: loaded.entriesCount,
+          extraHalfHourPrice: loaded.extraHalfHourPrice,
+        }),
     });
 
     if (!charge.success || !charge.redirectUrl) {

@@ -14,6 +14,7 @@ import {
   type SeatEnrollment,
 } from "@/lib/enrollment/holdsSeat";
 import { resolveReceiptLabelForCheckout } from "@/lib/enrollment/receiptLabel";
+import { linkInstallmentOptions } from "@/lib/finance/installments";
 import { isCardcomConfigured } from "@/lib/integrations/cardcom";
 import { getPaymentProvider } from "@/lib/integrations/payments";
 import { syncEnrollmentPaymentStatus } from "@/lib/payments/splitParts";
@@ -217,6 +218,8 @@ async function chargeExistingClassEnrollment(input: {
   description: string;
   customText: string;
   receiptLabelId: string | null;
+  installments: ReturnType<typeof linkInstallmentOptions>;
+  chargeNow: number | null;
 }): Promise<ClassOfficeChargeResult> {
   const supabase = await createClient();
   const resolved = await resolveReceiptLabelForCheckout(
@@ -270,13 +273,18 @@ async function chargeExistingClassEnrollment(input: {
       };
     }
 
+    const checkoutAmount = input.chargeNow ?? input.amount;
     const charge = await getPaymentProvider().createCharge({
-      amount: input.amount,
+      amount: checkoutAmount,
       description: line,
       parentId: input.parentId,
       method: "credit_card",
       paymentIds: [created.id],
-      metadata: { collections: true },
+      allowPartial: checkoutAmount + 0.05 < input.amount,
+      installments: input.installments,
+      metadata: {
+        collections: true,
+      },
     });
 
     if (!charge.success || !charge.redirectUrl) {
@@ -315,6 +323,9 @@ export async function createClassOfficeCharge(input: {
   description?: string;
   customText?: string;
   receiptLabelId?: string | null;
+  installments?: number | string | null;
+  /** באשראי: הסכום בלינק. קטן מהסכום המלא — היתרה נשארת בגבייה. */
+  chargeNow?: number | string | null;
 }): Promise<ClassOfficeChargeResult> {
   await requireRole("admin");
 
@@ -343,6 +354,43 @@ export async function createClassOfficeCharge(input: {
   }
   if (amount > 99_999_999.99) {
     return { success: false, error: "הסכום גבוה מדי." };
+  }
+
+  const cardInstallments =
+    input.method === "credit_card" &&
+    input.installments != null &&
+    input.installments !== ""
+      ? linkInstallmentOptions(input.installments)
+      : null;
+  if (
+    input.method === "credit_card" &&
+    input.installments != null &&
+    input.installments !== "" &&
+    !cardInstallments
+  ) {
+    return {
+      success: false,
+      error: "מספר התשלומים צריך להיות בין 1 ל-12.",
+    };
+  }
+
+  let chargeNow: number | null = null;
+  if (
+    input.method === "credit_card" &&
+    input.chargeNow != null &&
+    input.chargeNow !== ""
+  ) {
+    const now = parseChargeAmount(input.chargeNow);
+    if (now === null || now <= 0) {
+      return { success: false, error: "נא להזין סכום לחיוב עכשיו." };
+    }
+    if (now - amount > 0.05) {
+      return {
+        success: false,
+        error: "אי אפשר לחייב עכשיו יותר מהסכום המלא.",
+      };
+    }
+    chargeNow = now;
   }
 
   const description = (input.description ?? "").trim();
@@ -384,6 +432,8 @@ export async function createClassOfficeCharge(input: {
         description,
         customText,
         receiptLabelId: input.receiptLabelId ?? null,
+        installments: cardInstallments,
+        chargeNow,
       });
     }
   }
@@ -400,6 +450,9 @@ export async function createClassOfficeCharge(input: {
     sessionId: input.sessionId,
     officeCollection: input.method === "credit_card",
     receiptLabelId: input.receiptLabelId,
+    installmentsCount:
+      input.method === "credit_card" ? input.installments : null,
+    chargeNow: input.method === "credit_card" ? input.chargeNow : null,
   });
 
   if (!result.success) return result;

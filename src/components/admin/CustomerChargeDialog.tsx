@@ -33,6 +33,7 @@ import {
   type HeldClassRegistration,
   type PaymentLinkClass,
 } from "@/lib/admin/paymentLinks";
+import { InstallmentsField } from "@/components/admin/InstallmentsField";
 import { PaymentLinkResult } from "@/components/admin/PaymentLinkResult";
 import { receiptLabelNote, type ReceiptLabelOption } from "@/lib/receipt-labels";
 import { createClient } from "@/lib/supabase/client";
@@ -81,6 +82,8 @@ export function CustomerChargeCard({
 }) {
   const router = useRouter();
   const [amount, setAmount] = useState("");
+  const [chargeNow, setChargeNow] = useState("");
+  const [chargeNowEdited, setChargeNowEdited] = useState(false);
   const [method, setMethod] = useState<CollectionPaymentMethod>("credit_card");
   const [description, setDescription] = useState("");
   const [labelId, setLabelId] = useState("");
@@ -110,12 +113,16 @@ export function CustomerChargeCard({
   const [done, setDone] = useState<"card" | "collection" | "link" | null>(null);
   const [linkUrl, setLinkUrl] = useState<string | null>(null);
   const [linkAmount, setLinkAmount] = useState(0);
+  const [linkBalance, setLinkBalance] = useState(0);
   const [linkSubject, setLinkSubject] = useState<string | null>(null);
   const [chargedExisting, setChargedExisting] = useState(false);
+  const [installments, setInstallments] = useState("1");
   const [open, setOpen] = useState(false);
 
   useEffect(() => {
     setAmount("");
+    setChargeNow("");
+    setChargeNowEdited(false);
     setMethod("credit_card");
     setDescription("");
     setLabelId("");
@@ -131,9 +138,11 @@ export function CustomerChargeCard({
     setAutoDescription("");
     setPurchasedTitle(null);
     setLinkUrl(null);
+    setLinkBalance(0);
     setLinkSubject(null);
     setChargedExisting(false);
     setHeld([]);
+    setInstallments("1");
     setError(null);
     setDone(null);
     setSaving(false);
@@ -194,6 +203,7 @@ export function CustomerChargeCard({
   useEffect(() => {
     if (!enrolledHere) return;
     setAmount((current) => (current === suggestedAmount ? "" : current));
+    setChargeNow((current) => (current === suggestedAmount ? "" : current));
     setSuggestedAmount((current) => (current ? "" : current));
     setDescription((current) =>
       current === autoDescription ? "" : current
@@ -237,9 +247,12 @@ export function CustomerChargeCard({
     const price = purchaseChargeAmount(option, people);
     if (price == null) return;
     const nextAmount = amountInputValue(price);
-    setAmount((current) =>
-      !current || current === suggestedAmount ? nextAmount : current
-    );
+    const keepCustom = Boolean(amount) && amount !== suggestedAmount;
+    if (!keepCustom) {
+      setAmount(nextAmount);
+      setChargeNow(nextAmount);
+      setChargeNowEdited(false);
+    }
     setSuggestedAmount(nextAmount);
     setDescription((current) => {
       if (current.trim() && current !== autoDescription) return current;
@@ -250,9 +263,12 @@ export function CustomerChargeCard({
 
   function applySuggested(title: string, price: number) {
     const nextAmount = amountInputValue(price);
-    setAmount((current) =>
-      !current || current === suggestedAmount ? nextAmount : current
-    );
+    const keepCustom = Boolean(amount) && amount !== suggestedAmount;
+    if (!keepCustom) {
+      setAmount(nextAmount);
+      setChargeNow(nextAmount);
+      setChargeNowEdited(false);
+    }
     setSuggestedAmount(nextAmount);
     setDescription((current) => {
       if (current.trim() && current !== autoDescription) return current;
@@ -277,7 +293,11 @@ export function CustomerChargeCard({
     }
     const option = products.find((item) => item.key === key) ?? null;
     if (!option) {
-      setAmount((current) => (current === suggestedAmount ? "" : current));
+      if (!amount || amount === suggestedAmount) {
+        setAmount("");
+        setChargeNow("");
+        setChargeNowEdited(false);
+      }
       setDescription((current) =>
         current === autoDescription ? "" : current
       );
@@ -292,6 +312,8 @@ export function CustomerChargeCard({
 
   function reset() {
     setAmount("");
+    setChargeNow("");
+    setChargeNowEdited(false);
     setMethod("credit_card");
     setDescription("");
     setLabelId("");
@@ -305,8 +327,10 @@ export function CustomerChargeCard({
     setAutoDescription("");
     setPurchasedTitle(null);
     setLinkUrl(null);
+    setLinkBalance(0);
     setLinkSubject(null);
     setChargedExisting(false);
+    setInstallments("1");
     setError(null);
     setDone(null);
   }
@@ -319,6 +343,7 @@ export function CustomerChargeCard({
 
   function clearSuggestedCharge() {
     setAmount((current) => (current === suggestedAmount ? "" : current));
+    setChargeNow((current) => (current === suggestedAmount ? "" : current));
     setSuggestedAmount("");
     setDescription((current) => (current === autoDescription ? "" : current));
     setAutoDescription("");
@@ -332,6 +357,18 @@ export function CustomerChargeCard({
       setError("נא להזין סכום חיוב חיובי.");
       return;
     }
+    const payable = isCard ? Number(chargeNow) : value;
+    if (isCard && (!Number.isFinite(payable) || payable <= 0)) {
+      setError("נא להזין סכום לחיוב עכשיו.");
+      return;
+    }
+    if (isCard && payable - value > 0.05) {
+      setError("אי אפשר לחייב עכשיו יותר מהסכום המלא.");
+      return;
+    }
+    const balance = isCard
+      ? Math.round((value - payable) * 100) / 100
+      : 0;
     if (
       !selectedProduct &&
       !selectedClass &&
@@ -378,6 +415,8 @@ export function CustomerChargeCard({
           description,
           customText,
           receiptLabelId: labelId || null,
+          installments: isCard ? installments : null,
+          chargeNow: isCard ? payable : null,
         })
       : selectedProduct
         ? await purchaseProductForCustomer({
@@ -395,6 +434,8 @@ export function CustomerChargeCard({
             receiptLabelId: labelId || null,
             description,
             customText,
+            installments: isCard ? installments : null,
+            chargeNow: isCard ? payable : null,
           })
         : await createCustomerCharge({
             parentId: customer.id,
@@ -403,6 +444,8 @@ export function CustomerChargeCard({
             receiptLabelId: labelId || null,
             description,
             customText,
+            installments: isCard ? installments : null,
+            chargeNow: isCard ? payable : null,
           });
     setSaving(false);
     setPendingMode(null);
@@ -439,7 +482,8 @@ export function CustomerChargeCard({
         // אין כרטיסייה במצב לינק.
       }
       setLinkUrl(result.checkoutUrl);
-      setLinkAmount(value);
+      setLinkAmount(payable);
+      setLinkBalance(balance);
       setLinkSubject(
         (addedToExisting && description.trim()) ||
           title ||
@@ -449,6 +493,8 @@ export function CustomerChargeCard({
       setDone("link");
     } else if (result.checkoutUrl) {
       goToCheckout(result.checkoutUrl, tab);
+      setLinkAmount(payable);
+      setLinkBalance(balance);
       setDone("card");
     } else {
       setDone("collection");
@@ -503,6 +549,8 @@ export function CustomerChargeCard({
                   amount={linkAmount}
                   phone={customer.phone}
                   subject={linkSubject}
+                  installments={Number(installments)}
+                  openBalance={linkBalance}
                 />
               </div>
             ) : (
@@ -516,6 +564,12 @@ export function CustomerChargeCard({
                   : done === "card"
                     ? "דף הסליקה של קארדקום נפתח. אפשר להזין שם את כרטיס האשראי של הלקוח. אם התשלום לא יושלם, החיוב נשאר פתוח בעמוד הגבייה."
                     : "החיוב נפתח בעמוד הגבייה. שם רושמים את התקבול או מאשרים את התשלום."}
+              </p>
+            )}
+            {done === "card" && linkBalance > 0.05 && (
+              <p className="text-sm leading-relaxed text-ink-700">
+                הסליקה היא על {formatCurrency(linkAmount)}. אחרי התשלום יישאר
+                חוב של {formatCurrency(linkBalance)} בגבייה.
               </p>
             )}
             <div className="flex flex-wrap gap-2">
@@ -538,7 +592,7 @@ export function CustomerChargeCard({
             <p className="text-xs text-ink-500">
               {enrolledHere && selectedClass
                 ? `${participantId ? customer.children.find((child) => child.id === participantId)?.full_name ?? "המתאמן" : customer.full_name} כבר ב${selectedClass.title}. הסכום ייגבה על ההרשמה הקיימת וייכנס להכנסות החוג, בלי הרשמה נוספת.`
-                : "בחרו חוג, כרטיסייה, מנוי או כל שירות באתר, והסכום מתמלא מהמחיר. באשראי אפשר להוציא לינק ולשלוח ללקוח."}
+                : "בחרו חוג, כרטיסייה, מנוי או כל שירות באתר, והסכום מתמלא מהמחיר. באשראי אפשר לרשום את הסכום המלא, ולשלוח לינק רק על מה שמשלמים עכשיו."}
             </p>
 
             <Field
@@ -691,14 +745,18 @@ export function CustomerChargeCard({
             )}
 
             <Field
-              label="סכום לחיוב (₪)"
+              label={isCard ? "סכום מלא (₪)" : "סכום לחיוב (₪)"}
               htmlFor={fieldId("amount")}
               hint={
                 enrolledHere
                   ? "אפשר לרשום את ההפרש, לא את מחיר החוג המלא."
-                  : (selectedProduct || selectedClass) && suggestedAmount
-                    ? `מחיר המוצר: ${suggestedAmount} ₪`
-                    : undefined
+                  : isCard
+                    ? (selectedProduct || selectedClass) && suggestedAmount
+                      ? `מחיר המוצר: ${suggestedAmount} ₪. זה הסכום שנרשם בגבייה.`
+                      : "זה הסכום שנרשם בגבייה."
+                    : (selectedProduct || selectedClass) && suggestedAmount
+                      ? `מחיר המוצר: ${suggestedAmount} ₪`
+                      : undefined
               }
               required
             >
@@ -708,11 +766,43 @@ export function CustomerChargeCard({
                 min={0.01}
                 step="0.01"
                 value={amount}
-                onChange={(e) => setAmount(e.target.value)}
+                onChange={(e) => {
+                  const next = e.target.value;
+                  setAmount(next);
+                  if (!chargeNowEdited) setChargeNow(next);
+                }}
                 disabled={saving}
                 required
               />
             </Field>
+
+            {isCard && (
+              <Field
+                label="סכום לחיוב עכשיו (₪)"
+                htmlFor={fieldId("now")}
+                hint={
+                  Number(amount) - Number(chargeNow) > 0.05
+                    ? `הלינק יהיה על הסכום הזה. ${formatCurrency(Number(amount) - Number(chargeNow))} יישארו בגבייה.`
+                    : "הלינק יהיה על הסכום הזה. אפשר להקטין אותו, והיתרה תישאר בגבייה."
+                }
+                required
+              >
+                <Input
+                  id={fieldId("now")}
+                  type="number"
+                  min={0.01}
+                  step="0.01"
+                  max={amount || undefined}
+                  value={chargeNow}
+                  onChange={(e) => {
+                    setChargeNow(e.target.value);
+                    setChargeNowEdited(true);
+                  }}
+                  disabled={saving}
+                  required
+                />
+              </Field>
+            )}
 
             <Field
               label="אמצעי תשלום"
@@ -743,6 +833,15 @@ export function CustomerChargeCard({
                 ))}
               </Select>
             </Field>
+
+            {isCard && (
+              <InstallmentsField
+                id={fieldId("installments")}
+                value={installments}
+                disabled={saving}
+                onChange={setInstallments}
+              />
+            )}
 
             <Field
               label="תיאור החיוב"

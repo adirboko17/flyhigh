@@ -260,3 +260,26 @@ export async function grantCustomerBalance(input: {
   }
   return data;
 }
+
+export async function deductCustomerBalance(input: {
+  parentId: string;
+  amount: number;
+  note: string | null;
+  createdBy: string;
+}) {
+  const admin = createAdminClient();
+  const { data, error } = await admin.rpc("deduct_customer_balance", {
+    p_parent_id: input.parentId,
+    p_amount: input.amount,
+    p_note: input.note ?? "",
+    p_created_by: input.createdBy,
+  });
+  if (error) {
+    const message = error.message ?? "";
+    if (message.includes("אפשר להסיר") || message.includes("סכום חיובי")) {
+      throw new Error(message);
+    }
+    throw new Error("הסרת היתרה נכשלה. נסו שוב.");
+  }
+  return data;
+}

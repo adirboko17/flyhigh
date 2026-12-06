@@ -1024,6 +1024,44 @@ export type Database = {
           },
         ]
       }
+      customer_notice_emails: {
+        Row: {
+          dedupe_key: string
+          id: string
+          kind: string
+          parent_id: string
+          sent_at: string
+          subject: string
+          to_email: string
+        }
+        Insert: {
+          dedupe_key: string
+          id?: string
+          kind: string
+          parent_id: string
+          sent_at?: string
+          subject: string
+          to_email: string
+        }
+        Update: {
+          dedupe_key?: string
+          id?: string
+          kind?: string
+          parent_id?: string
+          sent_at?: string
+          subject?: string
+          to_email?: string
+        }
+        Relationships: [
+          {
+            foreignKeyName: "customer_notice_emails_parent_id_fkey"
+            columns: ["parent_id"]
+            isOneToOne: false
+            referencedRelation: "profiles"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
       enrollments: {
         Row: {
           admin_assigned: boolean
@@ -2553,6 +2591,15 @@ export type Database = {
           p_note: string
           p_parent_id: string
           p_source_payment_id: string | null
+        }
+        Returns: string
+      }
+      deduct_customer_balance: {
+        Args: {
+          p_amount: number
+          p_created_by: string
+          p_note: string
+          p_parent_id: string
         }
         Returns: string
       }
