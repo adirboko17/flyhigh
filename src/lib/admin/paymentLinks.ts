@@ -29,6 +29,8 @@ export type PaymentLinkClass = {
   price: number;
   pickOneSlot: boolean;
   appointment: boolean;
+  /** חוג לפי גיל או כיתה. החיוב חייב להיות על ילד, לא על ההורה. */
+  forChildren: boolean;
 };
 
 export type ClassScheduleChoice = {
@@ -46,7 +48,9 @@ export async function listClassesForPaymentLink(): Promise<PaymentLinkClass[]> {
   const supabase = await createAdminDataClient();
   const { data } = await supabase
     .from("classes")
-    .select("id, title, price, pick_one_slot, booking_mode, interest_only, status")
+    .select(
+      "id, title, price, pick_one_slot, booking_mode, interest_only, status, audience_type"
+    )
     .in("status", ["active", "full"])
     .eq("interest_only", false)
     .order("title", { ascending: true });
@@ -57,6 +61,7 @@ export async function listClassesForPaymentLink(): Promise<PaymentLinkClass[]> {
     price: Number(row.price),
     pickOneSlot: row.pick_one_slot && row.booking_mode !== "appointment",
     appointment: row.booking_mode === "appointment",
+    forChildren: row.audience_type === "age" || row.audience_type === "grade",
   }));
 }
 
@@ -408,12 +413,21 @@ export async function createClassOfficeCharge(input: {
   const supabase = await createClient();
   const { data: cls } = await supabase
     .from("classes")
-    .select("id, title, booking_mode")
+    .select("id, title, booking_mode, audience_type")
     .eq("id", input.classId)
     .maybeSingle();
 
   if (!cls) {
     return { success: false, error: "החוג לא נמצא." };
+  }
+
+  const childClass =
+    cls.audience_type === "age" || cls.audience_type === "grade";
+  if (childClass && !input.childId) {
+    return {
+      success: false,
+      error: "בחוג ילדים צריך לבחור את הילד. אי אפשר לרשום את ההורה כמשתתף.",
+    };
   }
 
   if (cls.booking_mode !== "appointment") {

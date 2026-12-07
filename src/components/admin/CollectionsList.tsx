@@ -18,7 +18,6 @@ import { assignPaymentIncomeClass } from "@/lib/admin/incomeClassActions";
 import { canAssignIncomeClass } from "@/lib/finance/subject";
 import {
   addPaymentReceipt,
-  deleteCollectionCharge,
   deletePaymentReceipt,
   reopenCollectionCharge,
   splitCollectionCharge,
@@ -849,6 +848,14 @@ function ChargeRow({
         {open && (
           <SplitChargeButton charge={charge} disabled={disabled} />
         )}
+        <EditChargeAmountButton
+          charge={charge}
+          disabled={disabled}
+          asButton
+        />
+        {canRemoveCharge(charge) && (
+          <RemoveChargeButton charge={charge} disabled={disabled} />
+        )}
         {!open && (
           <ReopenChargeButton charge={charge} disabled={disabled} />
         )}
@@ -1322,7 +1329,7 @@ function ChargeReceiptDialog({
         {canRemoveCharge(charge) && (
           <div className="border-t border-ink-100 pt-4">
             <p className="mb-2 text-xs text-ink-500">
-              חיוב שנפתח בטעות אפשר להסיר כל עוד לא נרשמו תקבולים.
+              חוב שלא שולם אפשר למחוק כל עוד לא נרשמו תקבולים. ההרשמה נשארת.
             </p>
             <RemoveChargeButton
               charge={charge}
@@ -1560,10 +1567,12 @@ function EditChargeAmountButton({
   charge,
   disabled,
   compact = false,
+  asButton = false,
 }: {
   charge: CollectionCharge;
   disabled: boolean;
   compact?: boolean;
+  asButton?: boolean;
 }) {
   const router = useRouter();
   const [open, setOpen] = useState(false);
@@ -1650,31 +1659,44 @@ function EditChargeAmountButton({
 
   return (
     <>
-      <button
-        type="button"
-        disabled={disabled}
-        onClick={openEditor}
-        title="שינוי סכום"
-        className={cn(
-          "inline-flex items-center gap-1 rounded-lg text-ink-900 transition-colors hover:bg-brand-50 hover:text-brand-800 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-300 disabled:opacity-50",
-          compact ? "justify-center px-1 py-0.5" : "justify-end px-1.5 py-0.5"
-        )}
-      >
-        <span
+      {asButton ? (
+        <Button
+          type="button"
+          variant="outline"
+          size="sm"
+          disabled={disabled}
+          onClick={openEditor}
+        >
+          <Icon name="edit" size={15} />
+          שינוי סכום
+        </Button>
+      ) : (
+        <button
+          type="button"
+          disabled={disabled}
+          onClick={openEditor}
+          title="שינוי סכום"
           className={cn(
-            "font-display font-bold tabular-nums",
-            compact ? "text-base" : "text-lg"
+            "inline-flex items-center gap-1 rounded-lg text-ink-900 transition-colors hover:bg-brand-50 hover:text-brand-800 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-300 disabled:opacity-50",
+            compact ? "justify-center px-1 py-0.5" : "justify-end px-1.5 py-0.5"
           )}
         >
-          {formatCurrency(charge.amount)}
-        </span>
-        <Icon
-          name="edit"
-          size={14}
-          className="shrink-0 text-ink-400"
-        />
-        <span className="sr-only">שינוי סכום החיוב</span>
-      </button>
+          <span
+            className={cn(
+              "font-display font-bold tabular-nums",
+              compact ? "text-base" : "text-lg"
+            )}
+          >
+            {formatCurrency(charge.amount)}
+          </span>
+          <Icon
+            name="edit"
+            size={14}
+            className="shrink-0 text-ink-400"
+          />
+          <span className="sr-only">שינוי סכום החיוב</span>
+        </button>
+      )}
       <Modal
         open={open}
         onClose={() => {
@@ -1722,7 +1744,7 @@ function EditChargeAmountButton({
           <p className="text-sm leading-relaxed text-ink-600">
             {mode === "no_charge"
               ? "החיוב יוסר מרשימת הגבייה. הלקוח לא יחויב, לא תירשם תקבול ולא תופק חשבונית. ההרשמה נשארת."
-              : "אפשר להזין כל סכום שתרצו, בלי קשר לסכום שרשום עכשיו. היתרה לגבייה תתעדכן בהתאם."}
+              : "אפשר להעלות או להוריד לכל סכום שתחליטו. היתרה לגבייה תתעדכן לפי מה שכבר שולם."}
           </p>
           <div className="rounded-2xl bg-ink-50 px-4 py-3 text-sm">
             <p className="text-xs text-ink-500">סכום נוכחי</p>
@@ -2249,7 +2271,7 @@ function RemoveChargeButton({
   async function handleRemove() {
     setLoading(true);
     setError(null);
-    const result = await deleteCollectionCharge({ paymentId: charge.id });
+    const result = await waiveCollectionCharge({ paymentId: charge.id });
     setLoading(false);
 
     if (!result.success) {
@@ -2278,8 +2300,8 @@ function RemoveChargeButton({
           type="button"
           disabled={disabled}
           onClick={openConfirm}
-          aria-label="הסרת חיוב מהגבייה"
-          title="הסרה"
+          aria-label="מחיקת חוב"
+          title="מחיקה"
           className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full text-ink-400 transition-colors hover:bg-red-50 hover:text-red-600 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-red-300 disabled:opacity-50"
         >
           <Icon name="trash" size={16} />
@@ -2287,14 +2309,14 @@ function RemoveChargeButton({
       ) : (
         <Button
           type="button"
-          variant="ghost"
+          variant="outline"
           size="sm"
-          className="text-red-700 hover:bg-red-50"
+          className="text-red-700 hover:border-red-200 hover:bg-red-50"
           disabled={disabled}
           onClick={openConfirm}
         >
           <Icon name="trash" size={15} />
-          הסרת חיוב
+          מחיקה
         </Button>
       )}
       <Modal
@@ -2302,13 +2324,12 @@ function RemoveChargeButton({
         onClose={() => {
           if (!loading) setOpen(false);
         }}
-        title="הסרת חיוב מהגבייה"
+        title="מחיקת חוב"
         description={who}
       >
         <div className="space-y-4">
           <p className="text-sm leading-relaxed text-ink-600">
-            החיוב יוסר מרשימת הגבייה. אם יש הרשמה מקושרת שעדיין פעילה, היא
-            תבוטל גם כן — למשל שיבוץ שנעשה בטעות.
+            החוב יימחק מהכרטיס. לא יירשם תקבול ולא תופק חשבונית. ההרשמה נשארת.
           </p>
           {error && (
             <p className="text-sm text-red-600" role="alert">
@@ -2330,7 +2351,7 @@ function RemoveChargeButton({
               disabled={loading}
               onClick={() => void handleRemove()}
             >
-              {loading ? "מסיר..." : "הסרת החיוב"}
+              {loading ? "מוחק..." : "מחיקת החוב"}
             </Button>
           </div>
         </div>

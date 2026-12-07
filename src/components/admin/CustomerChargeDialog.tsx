@@ -193,7 +193,8 @@ export function CustomerChargeCard({
   const selectedClass =
     classes.find((item) => `class:${item.id}` === productKey) ?? null;
   const enrolledHere = selectedClass
-    ? held.some(
+    ? !(selectedClass.forChildren && !participantId) &&
+      held.some(
         (row) =>
           row.classId === selectedClass.id &&
           (row.childId ?? "") === participantId
@@ -284,7 +285,12 @@ export function CustomerChargeCard({
     setError(null);
     const cls = classes.find((item) => `class:${item.id}` === key);
     if (cls) {
-      if (participantIsEnrolled(cls.id, participantId)) {
+      let nextParticipant = participantId;
+      if (cls.forChildren && !customer.children.some((child) => child.id === participantId)) {
+        nextParticipant = customer.children.length === 1 ? customer.children[0].id : "";
+        setParticipantId(nextParticipant);
+      }
+      if (participantIsEnrolled(cls.id, nextParticipant)) {
         clearSuggestedCharge();
         return;
       }
@@ -336,6 +342,8 @@ export function CustomerChargeCard({
   }
 
   function participantIsEnrolled(classId: string, childId: string) {
+    const cls = classes.find((item) => item.id === classId);
+    if (cls?.forChildren && !childId) return false;
     return held.some(
       (row) => row.classId === classId && (row.childId ?? "") === childId
     );
@@ -396,6 +404,10 @@ export function CustomerChargeCard({
     }
     if (selectedClass?.appointment && !sessionId) {
       setError("נא לבחור תור.");
+      return;
+    }
+    if (selectedClass?.forChildren && !participantId) {
+      setError("בחוג ילדים צריך לבחור את הילד. אי אפשר לרשום את ההורה כמשתתף.");
       return;
     }
 
@@ -659,7 +671,15 @@ export function CustomerChargeCard({
                     applySuggested(selectedClass.title, selectedClass.price);
                   }}
                 >
-                  <option value="">{customer.full_name} (הלקוח)</option>
+                  {selectedClass?.forChildren ? (
+                    <option value="" disabled={customer.children.length > 0}>
+                      {customer.children.length === 0
+                        ? "אין ילד רשום ללקוח"
+                        : "בחירת ילד"}
+                    </option>
+                  ) : (
+                    <option value="">{customer.full_name} (הלקוח)</option>
+                  )}
                   {customer.children.map((child) => (
                     <option key={child.id} value={child.id}>
                       {child.full_name}
