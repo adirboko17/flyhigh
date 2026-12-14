@@ -9,6 +9,10 @@ import {
 import { createSessionReadClient, requireRole } from "@/lib/auth";
 import { closeProspectsForRegistration } from "@/lib/admin/closeProspects";
 import { revalidatePublicCatalog } from "@/lib/catalog/revalidate";
+import {
+  parseSessionPackages,
+  resolveClassPackagePrice,
+} from "@/lib/catalog/sessionPackages";
 import { revalidatePath } from "next/cache";
 import {
   DEFERRED_PAYMENT_METHODS,
@@ -16,6 +20,7 @@ import {
   type DeferredPaymentMethod,
 } from "@/lib/constants";
 import { createClient } from "@/lib/supabase/server";
+import type { TablesInsert } from "@/types/database.types";
 import {
   isValidCouponCode,
   normalizeCouponCode,
@@ -26,11 +31,7 @@ import {
   listFamilyChildrenInCategory,
 } from "@/lib/enrollment/categorySiblings";
 import { countHeldSeats, enrollmentHoldsSeat } from "@/lib/enrollment/holdsSeat";
-import {
-  classInstallmentOptions,
-  classPeriodTotal,
-  classSlotPeriodPrice,
-} from "@/lib/finance/classPricing";
+import { classInstallmentOptions } from "@/lib/finance/classPricing";
 import { prorateClassPrice } from "@/lib/finance/proratedClassPrice";
 import {
   calculateOrderTotal,
@@ -131,6 +132,7 @@ export async function previewClassCoupon(input: {
   includeSelf?: boolean;
   weeklySlotId?: string | null;
   sessionIds?: string[];
+  sessionPackage?: number | null;
 }): Promise<CouponPreviewResult> {
   const profile = await requireRole("parent");
   const code = normalizeCouponCode(input.code);
@@ -155,9 +157,13 @@ export async function previewClassCoupon(input: {
     uniqueChildIds,
     Boolean(input.includeSelf),
     input.weeklySlotId,
-    input.sessionIds
+    input.sessionIds,
+    input.sessionPackage
   );
 
+  if (subtotal && typeof subtotal === "object") {
+    return { success: false, error: subtotal.error };
+  }
   if (subtotal === null) {
     return { success: false, error: "החוג לא נמצא או אינו זמין להרשמה." };
   }
@@ -216,12 +222,13 @@ async function classSubtotal(
   childIds: string[],
   includeSelf: boolean,
   weeklySlotId?: string | null,
-  sessionIds?: string[]
-): Promise<number | null> {
+  sessionIds?: string[],
+  sessionPackage?: number | null
+): Promise<number | { error: string } | null> {
   const [{ data: cls }, { data: tiersJson }, familyDiscount] = await Promise.all([
     supabase
       .from("classes")
-      .select("price, category, billing_months, pick_one_slot, booking_mode")
+      .select("price, category, billing_months, pick_one_slot, booking_mode, session_packages")
       .eq("id", classId)
       .in("status", ["active", "full"])
       .maybeSingle(),
@@ -252,11 +259,20 @@ async function classSubtotal(
     return (Number(cls.price) || 0) * booked.sessions.length;
   }
 
+  const priced = resolveClassPackagePrice({
+    packages: parseSessionPackages(cls.session_packages),
+    classPrice: Number(cls.price),
+    billingMonths: cls.billing_months,
+    slotPrice,
+    requestedSessions: sessionPackage,
+  });
+  if ("error" in priced) return priced;
+
   const [proration, categorySiblingIds] = await Promise.all([
     loadClassUnitPrice(
       supabase,
       classId,
-      classSlotPeriodPrice(Number(cls.price), cls.billing_months, slotPrice),
+      priced.price,
       cls.pick_one_slot ? weeklySlotId : null
     ),
     listFamilyChildrenInCategory(supabase, parentId, classId, cls.category),
@@ -293,6 +309,7 @@ export async function completeClassEnrollmentPayment(input: {
   receiptLabelId?: string | null;
   weeklySlotId?: string | null;
   sessionIds?: string[];
+  sessionPackage?: number | null;
 }): Promise<CompleteEnrollmentResult> {
   const profile = await requireRole("parent");
   const { classId, childIds, paymentMethod } = input;
@@ -319,7 +336,7 @@ export async function completeClassEnrollmentPayment(input: {
       supabase
         .from("classes")
         .select(
-          "id, title, price, billing_months, installments_max, pick_one_slot, booking_mode, category, capacity, status, gender_policy, audience_type, age_min, age_max, grade_min, grade_max, interest_only"
+          "id, title, price, billing_months, installments_max, pick_one_slot, booking_mode, category, capacity, status, gender_policy, audience_type, age_min, age_max, grade_min, grade_max, interest_only, session_packages"
         )
         .eq("id", classId)
         .in("status", ["active", "full"])
@@ -475,15 +492,27 @@ export async function completeClassEnrollmentPayment(input: {
     bookedSessions && "sessions" in bookedSessions
       ? bookedSessions.sessions.length
       : 0;
+  const priced = isAppointment
+    ? { price: Number(cls.price) || 0, includedSessions: null as number | null }
+    : resolveClassPackagePrice({
+        packages: parseSessionPackages(cls.session_packages),
+        classPrice: Number(cls.price),
+        billingMonths: cls.billing_months,
+        slotPrice,
+        requestedSessions: input.sessionPackage,
+      });
+  if ("error" in priced) {
+    return { success: false, error: priced.error };
+  }
   const proration = isAppointment
     ? {
-        unitPrice: Number(cls.price) || 0,
+        unitPrice: priced.price,
         hasEnded: false,
       }
-    : await     loadClassUnitPrice(
+    : await loadClassUnitPrice(
         supabase,
         classId,
-        classSlotPeriodPrice(Number(cls.price), cls.billing_months, slotPrice),
+        priced.price,
         weeklySlotId
       );
   if (proration.hasEnded) {
@@ -621,7 +650,7 @@ export async function completeClassEnrollmentPayment(input: {
       ? ("unpaid" as const)
       : ("paid" as const);
 
-  const enrollmentRows =
+  const enrollmentRows: TablesInsert<"enrollments">[] =
     bookedSessions && "sessions" in bookedSessions
       ? bookedSessions.sessions.map((session) => ({
           parent_id: profile.id,
@@ -633,6 +662,7 @@ export async function completeClassEnrollmentPayment(input: {
           status: "active" as const,
           payment_status: enrollmentPaymentStatus,
           discount_percent: 0,
+          included_sessions: null,
         }))
       : participants.map((childId, index) => {
           const paysFull =
@@ -642,10 +672,12 @@ export async function completeClassEnrollmentPayment(input: {
             child_id: childId,
             class_id: classId,
             weekly_slot_id: weeklySlotId,
+            session_id: null,
             type: "class" as const,
             status: "active" as const,
             payment_status: enrollmentPaymentStatus,
             discount_percent: paysFull ? 0 : order.percent,
+            included_sessions: priced.includedSessions,
           };
         });
 

@@ -939,6 +939,7 @@ export function formToPreviewClass(
         ? null
         : Number(form.trial_lesson_price),
     fine_print: form.fine_print?.trim() || null,
+    session_packages: [],
     weekly_slots: interestOnly
       ? []
       : schedule.weeklySlots

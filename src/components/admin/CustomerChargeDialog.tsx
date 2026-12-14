@@ -34,6 +34,11 @@ import {
   type PaymentLinkClass,
 } from "@/lib/admin/paymentLinks";
 import { InstallmentsField } from "@/components/admin/InstallmentsField";
+import { SessionPackagePicker } from "@/components/classes/SessionPackagePicker";
+import {
+  chooseSessionPackage,
+  extensionOffers,
+} from "@/lib/catalog/sessionPackages";
 import { PaymentLinkResult } from "@/components/admin/PaymentLinkResult";
 import { receiptLabelNote, type ReceiptLabelOption } from "@/lib/receipt-labels";
 import { createClient } from "@/lib/supabase/client";
@@ -98,6 +103,7 @@ export function CustomerChargeCard({
   const [sessions, setSessions] = useState<ClassScheduleChoice[]>([]);
   const [slotId, setSlotId] = useState("");
   const [sessionId, setSessionId] = useState("");
+  const [sessionPackage, setSessionPackage] = useState<number | null>(null);
   const [scheduleLoading, setScheduleLoading] = useState(false);
   const [productKey, setProductKey] = useState("");
   const [participantId, setParticipantId] = useState("");
@@ -200,9 +206,22 @@ export function CustomerChargeCard({
           (row.childId ?? "") === participantId
       )
     : false;
+  const heldHere = selectedClass
+    ? held.find(
+        (row) =>
+          row.classId === selectedClass.id &&
+          (row.childId ?? "") === participantId
+      ) ?? null
+    : null;
+  const extensionChoices = selectedClass
+    ? extensionOffers(heldHere?.includedSessions, selectedClass.packages)
+    : [];
+  const packageChoices = enrolledHere
+    ? extensionChoices
+    : selectedClass?.packages ?? [];
 
   useEffect(() => {
-    if (!enrolledHere) return;
+    if (!enrolledHere || extensionChoices.length > 0) return;
     setAmount((current) => (current === suggestedAmount ? "" : current));
     setChargeNow((current) => (current === suggestedAmount ? "" : current));
     setSuggestedAmount((current) => (current ? "" : current));
@@ -210,7 +229,7 @@ export function CustomerChargeCard({
       current === autoDescription ? "" : current
     );
     setAutoDescription((current) => (current ? "" : current));
-  }, [enrolledHere, suggestedAmount, autoDescription]);
+  }, [enrolledHere, suggestedAmount, autoDescription, extensionChoices.length]);
 
   useEffect(() => {
     if (!selectedClass || (!selectedClass.pickOneSlot && !selectedClass.appointment)) {
@@ -290,11 +309,21 @@ export function CustomerChargeCard({
         nextParticipant = customer.children.length === 1 ? customer.children[0].id : "";
         setParticipantId(nextParticipant);
       }
-      if (participantIsEnrolled(cls.id, nextParticipant)) {
+      const enrolled = participantIsEnrolled(cls.id, nextParticipant);
+      const heldRow = held.find(
+        (row) =>
+          row.classId === cls.id && (row.childId ?? "") === nextParticipant
+      );
+      const choices = enrolled
+        ? extensionOffers(heldRow?.includedSessions, cls.packages)
+        : cls.packages;
+      const chosen = choices[0] ?? null;
+      setSessionPackage(chosen?.sessions ?? null);
+      if (enrolled && !chosen) {
         clearSuggestedCharge();
         return;
       }
-      applySuggested(cls.title, cls.price);
+      applySuggested(cls.title, chosen?.price ?? cls.price);
       return;
     }
     const option = products.find((item) => item.key === key) ?? null;
@@ -327,6 +356,7 @@ export function CustomerChargeCard({
     setProductKey("");
     setSlotId("");
     setSessionId("");
+    setSessionPackage(null);
     setParticipantId("");
     setPeopleCount("1");
     setSuggestedAmount("");
@@ -410,6 +440,15 @@ export function CustomerChargeCard({
       setError("בחוג ילדים צריך לבחור את הילד. אי אפשר לרשום את ההורה כמשתתף.");
       return;
     }
+    if (
+      selectedClass &&
+      !selectedClass.appointment &&
+      packageChoices.length > 1 &&
+      !chooseSessionPackage(packageChoices, sessionPackage)
+    ) {
+      setError("נא לבחור כמות מפגשים.");
+      return;
+    }
 
     const tab = isCard && mode === "checkout" ? openCheckoutTab() : null;
     setSaving(true);
@@ -429,6 +468,7 @@ export function CustomerChargeCard({
           receiptLabelId: labelId || null,
           installments: isCard ? installments : null,
           chargeNow: isCard ? payable : null,
+          sessionPackage,
         })
       : selectedProduct
         ? await purchaseProductForCustomer({
@@ -664,11 +704,22 @@ export function CustomerChargeCard({
                     const next = e.target.value;
                     setParticipantId(next);
                     if (!selectedClass) return;
-                    if (participantIsEnrolled(selectedClass.id, next)) {
+                    const enrolled = participantIsEnrolled(selectedClass.id, next);
+                    const heldRow = held.find(
+                      (row) =>
+                        row.classId === selectedClass.id &&
+                        (row.childId ?? "") === next
+                    );
+                    const choices = enrolled
+                      ? extensionOffers(heldRow?.includedSessions, selectedClass.packages)
+                      : selectedClass.packages;
+                    const chosen = choices[0] ?? null;
+                    setSessionPackage(chosen?.sessions ?? null);
+                    if (enrolled && !chosen) {
                       clearSuggestedCharge();
                       return;
                     }
-                    applySuggested(selectedClass.title, selectedClass.price);
+                    applySuggested(selectedClass.title, chosen?.price ?? selectedClass.price);
                   }}
                 >
                   {selectedClass?.forChildren ? (
@@ -689,6 +740,26 @@ export function CustomerChargeCard({
               </Field>
             )}
 
+            {selectedClass && !selectedClass.appointment && packageChoices.length > 1 && (
+              <SessionPackagePicker
+                packages={packageChoices}
+                value={sessionPackage}
+                disabled={saving}
+                hint={
+                  enrolledHere
+                    ? "הסכום הוא ההפרש בין המחיר שכבר שולם למחיר החבילה הארוכה."
+                    : undefined
+                }
+                onChange={(sessions) => {
+                  setSessionPackage(sessions);
+                  const pack = packageChoices.find((item) => item.sessions === sessions);
+                  if (pack && selectedClass) {
+                    applySuggested(selectedClass.title, pack.price);
+                  }
+                }}
+              />
+            )}
+
             {selectedClass?.pickOneSlot && !enrolledHere && (
               <Field label="מועד" htmlFor={fieldId("slot")} required>
                 <Select
@@ -700,7 +771,11 @@ export function CustomerChargeCard({
                     const next = event.target.value;
                     setSlotId(next);
                     const slot = slots.find((item) => item.id === next);
-                    if (slot?.price != null && selectedClass) {
+                    if (
+                      slot?.price != null &&
+                      selectedClass &&
+                      selectedClass.packages.length === 0
+                    ) {
                       applySuggested(selectedClass.title, slot.price);
                     }
                   }}

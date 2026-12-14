@@ -22,6 +22,8 @@ export type CartItem = {
   entriesCount?: number | null;
   /** מספר השיעורים בכרטיסיית שיעור פרטי. */
   lessonsCount?: number | null;
+  /** חבילת מפגשים שנבחרה בחוג עם כמה כמויות. */
+  sessionPackage?: number | null;
   extraHalfHourPrice?: number | null;
 };
 
@@ -40,6 +42,7 @@ export function cartItemKey(item: Pick<
   | "isTrial"
   | "lessonsCount"
   | "entriesCount"
+  | "sessionPackage"
 >) {
   const children = [...item.childIds].filter(Boolean).sort().join(",");
   const slot = item.weeklySlotId ?? "";
@@ -48,7 +51,8 @@ export function cartItemKey(item: Pick<
   const trial = item.isTrial ? "trial" : "";
   const lessons = item.lessonsCount ?? "";
   const entries = item.entriesCount ?? "";
-  return `${item.kind}:${item.productId}:${slot}:${sessions}:${item.includeSelf ? 1 : 0}:${children}:${qty}:${lessons}:${entries}:${trial}`;
+  const sessionPackage = item.sessionPackage ?? "";
+  return `${item.kind}:${item.productId}:${slot}:${sessions}:${item.includeSelf ? 1 : 0}:${children}:${qty}:${lessons}:${entries}:${sessionPackage}:${trial}`;
 }
 
 export function newCartItemId() {

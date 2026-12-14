@@ -42,13 +42,23 @@ export const getPublicClasses = unstable_cache(
       genderByClass.set(row.class_id, row.gender ?? null);
     }
 
-    return ((data as Omit<PublicClass, "weekly_slots" | "instructor_gender">[]) ?? []).map((cls) => ({
+    const packageResult = await supabase
+      .from("classes")
+      .select("id, session_packages")
+      .in("status", ["active", "full"]);
+    const packagesByClass = new Map<string, PublicClass["session_packages"]>();
+    for (const row of packageResult.data ?? []) {
+      packagesByClass.set(row.id, row.session_packages);
+    }
+
+    return ((data as Omit<PublicClass, "weekly_slots" | "instructor_gender" | "session_packages">[]) ?? []).map((cls) => ({
       ...cls,
       weekly_slots: slotsByClass.get(cls.id) ?? [],
       instructor_gender: genderByClass.get(cls.id) ?? null,
+      session_packages: packagesByClass.get(cls.id) ?? [],
     }));
   },
-  ["public-classes-v6"],
+  ["public-classes-v7"],
   {
     revalidate: PUBLIC_DATA_REVALIDATE_SECONDS,
     tags: ["public-classes"],

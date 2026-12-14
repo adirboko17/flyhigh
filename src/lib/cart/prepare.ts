@@ -7,16 +7,16 @@ import {
 import type { Enums } from "@/types/database.types";
 import type { CartItem } from "@/lib/cart/types";
 import {
+  parseSessionPackages,
+  resolveClassPackagePrice,
+} from "@/lib/catalog/sessionPackages";
+import {
   countFamilyChildrenInCategory,
   listFamilyChildrenInCategory,
 } from "@/lib/enrollment/categorySiblings";
 import { countHeldSeats, enrollmentHoldsSeat } from "@/lib/enrollment/holdsSeat";
 import { resolveClassParticipants } from "@/lib/enrollment/trainees";
-import {
-  classInstallmentsMax,
-  classPeriodTotal,
-  classSlotPeriodPrice,
-} from "@/lib/finance/classPricing";
+import { classInstallmentsMax } from "@/lib/finance/classPricing";
 import { planInstallmentsMax } from "@/lib/finance/installments";
 import {
   isElapsedClassSession,
@@ -203,7 +203,7 @@ async function prepareClassLine(
       supabase
         .from("classes")
         .select(
-          "id, title, price, billing_months, installments_max, pick_one_slot, booking_mode, category, capacity, status, gender_policy, audience_type, age_min, age_max, grade_min, grade_max, interest_only, trial_lesson_price"
+          "id, title, price, billing_months, installments_max, pick_one_slot, booking_mode, category, capacity, status, gender_policy, audience_type, age_min, age_max, grade_min, grade_max, interest_only, trial_lesson_price, session_packages"
         )
         .eq("id", classId)
         .in("status", ["active", "full"])
@@ -452,8 +452,16 @@ async function prepareClassLine(
     .eq("class_id", classId);
   if (weeklySlotId) sessionsQuery = sessionsQuery.eq("weekly_slot_id", weeklySlotId);
   const { data: sessions } = await sessionsQuery;
+  const priced = resolveClassPackagePrice({
+    packages: parseSessionPackages(cls.session_packages),
+    classPrice: Number(cls.price),
+    billingMonths: cls.billing_months,
+    slotPrice,
+    requestedSessions: item.sessionPackage,
+  });
+  if ("error" in priced) return { success: false, error: priced.error };
   const proration = prorateClassPrice(
-    classSlotPeriodPrice(Number(cls.price), cls.billing_months, slotPrice),
+    priced.price,
     sessions ?? [],
     todayInIsrael()
   );
@@ -526,6 +534,7 @@ async function prepareClassLine(
           type: "class" as const,
           status: "active" as const,
           discount_percent: paysFull ? 0 : order.percent,
+          included_sessions: priced.includedSessions,
         };
       }),
       paymentChildIds: participants,

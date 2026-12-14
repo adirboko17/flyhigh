@@ -4,6 +4,10 @@ import { revalidatePath } from "next/cache";
 import { requireRole } from "@/lib/auth";
 import { closeProspectsForRegistration } from "@/lib/admin/closeProspects";
 import {
+  chooseSessionPackage,
+  parseSessionPackages,
+} from "@/lib/catalog/sessionPackages";
+import {
   DEFERRED_PAYMENT_METHODS,
   isReceiptlessCollectionMethod,
   type CollectionPaymentMethod,
@@ -78,6 +82,8 @@ type AssignCore = {
   installmentsCount?: number | string | null;
   /** באשראי: הסכום בסליקה עכשיו. קטן מהסכום המלא — היתרה נשארת בגבייה. */
   chargeNow?: number | string | null;
+  /** חבילת מפגשים בחוג שמגדיר כמה כמויות. */
+  sessionPackage?: number | null;
 };
 
 function isAllowedMethod(value: string): value is AssignChargeMethod {
@@ -112,6 +118,7 @@ export async function assignWaitlistEntry(input: {
   markPaid: boolean;
   receiptLabelId?: string | null;
   splits?: { method: string; amount: number | string }[] | null;
+  sessionPackage?: number | null;
 }): Promise<AssignResult> {
   await requireRole("admin");
 
@@ -141,6 +148,7 @@ export async function assignWaitlistEntry(input: {
     weeklySlotId: entry.weekly_slot_id,
     receiptLabelId: input.receiptLabelId,
     splits: input.splits,
+    sessionPackage: input.sessionPackage,
   });
 }
 
@@ -212,7 +220,7 @@ async function runAssignment(input: AssignCore): Promise<AssignResult> {
     await Promise.all([
       supabase
         .from("classes")
-        .select("id, capacity, title, price, billing_months, installments_max, pick_one_slot, booking_mode, interest_only")
+        .select("id, capacity, title, price, billing_months, installments_max, pick_one_slot, booking_mode, interest_only, session_packages")
         .eq("id", input.classId)
         .maybeSingle(),
       childIds.length > 0
@@ -239,6 +247,20 @@ async function runAssignment(input: AssignCore): Promise<AssignResult> {
 
   if (!cls) {
     return { success: false, error: "החוג לא נמצא." };
+  }
+
+  const sessionPackages = parseSessionPackages(cls.session_packages);
+  let includedSessions: number | null = null;
+  if (
+    sessionPackages.length > 0 &&
+    cls.booking_mode !== "appointment" &&
+    !cls.interest_only
+  ) {
+    const chosen = chooseSessionPackage(sessionPackages, input.sessionPackage);
+    if (!chosen) {
+      return { success: false, error: "נא לבחור כמות מפגשים." };
+    }
+    includedSessions = chosen.sessions;
   }
 
   const isAppointment = cls.booking_mode === "appointment";
@@ -404,6 +426,7 @@ async function runAssignment(input: AssignCore): Promise<AssignResult> {
                 : ("unpaid" as const),
         admin_assigned: true,
         discount_percent: discountPercent,
+        included_sessions: includedSessions,
       }))
     )
     .select("id, child_id");

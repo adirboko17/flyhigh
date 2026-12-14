@@ -10,6 +10,10 @@ import type {
 } from "@/components/admin/ClassList";
 import type { ClassBookingMode } from "@/lib/classes/bookingMode";
 import { enrollmentMatchesCalendarSession } from "@/lib/admin/calendarRosterMatch";
+import {
+  billableSessionIndex,
+  enrollmentCoversSession,
+} from "@/lib/catalog/sessionPackages";
 import { parseVisitStatus } from "@/lib/attendance/prospectSchedule";
 import { enrollmentHoldsSeat } from "@/lib/enrollment/holdsSeat";
 import {
@@ -18,7 +22,7 @@ import {
 } from "@/lib/enrollment/participant";
 
 const ENROLLMENT_SELECT =
-  "id, class_id, parent_id, child_id, weekly_slot_id, session_id, is_trial, admin_assigned, status, payment_status, created_at, children(full_name, birth_date), profiles(full_name, phone), payments(status, payment_method, external_reference, office_collection), class_sessions(session_date, start_time, end_time)";
+  "id, class_id, parent_id, child_id, weekly_slot_id, session_id, is_trial, included_sessions, admin_assigned, status, payment_status, created_at, children(full_name, birth_date), profiles(full_name, phone), payments(status, payment_method, external_reference, office_collection), class_sessions(session_date, start_time, end_time)";
 
 const WAITLIST_SELECT =
   "id, class_id, parent_id, child_id, weekly_slot_id, status, created_at, children(full_name), profiles(full_name, phone)";
@@ -122,19 +126,35 @@ export async function loadCalendarSessionRoster(input: {
   pickOneSlot?: boolean;
 }): Promise<CalendarSessionRegistrant[]> {
   const supabase = await createAdminDataClient();
-  const { data, error } = await supabase
-    .from("enrollments")
-    .select(
-      "id, child_id, parent_id, weekly_slot_id, session_id, is_trial, admin_assigned, status, payment_status, children(full_name), profiles(full_name, phone), payments(status, payment_method, external_reference, office_collection)"
-    )
-    .eq("type", "class")
-    .eq("class_id", input.classId)
-    .in("status", ["active", "pending"]);
+  const [{ data, error }, { data: classSessions, error: sessionsError }] =
+    await Promise.all([
+      supabase
+        .from("enrollments")
+        .select(
+          "id, child_id, parent_id, weekly_slot_id, session_id, is_trial, included_sessions, admin_assigned, status, payment_status, children(full_name), profiles(full_name, phone), payments(status, payment_method, external_reference, office_collection)"
+        )
+        .eq("type", "class")
+        .eq("class_id", input.classId)
+        .in("status", ["active", "pending"]),
+      supabase
+        .from("class_sessions")
+        .select("id, session_date, start_time, status, weekly_slot_id")
+        .eq("class_id", input.classId),
+    ]);
 
   if (error) throw error;
+  if (sessionsError) throw sessionsError;
 
-  const rows = (data ?? []).filter((row) =>
-    enrollmentMatchesCalendarSession(row, input)
+  const target = (classSessions ?? []).find((session) => session.id === input.sessionId);
+  const sessionIndex = target
+    ? billableSessionIndex(classSessions ?? [], target)
+    : null;
+
+  const rows = (data ?? []).filter(
+    (row) =>
+      enrollmentMatchesCalendarSession(row, input) &&
+      (row.is_trial ||
+        enrollmentCoversSession(row.included_sessions, sessionIndex))
   );
 
   return rows
@@ -155,7 +175,7 @@ export async function loadCalendarSessionRoster(input: {
 }
 
 const CLASS_SUMMARY_SELECT =
-  "id, title, category, level, description, image_url, day_of_week, start_time, end_time, gender_policy, audience_type, age_min, age_max, grade_min, grade_max, price, billing_months, installments_max, planned_session_count, pick_one_slot, booking_mode, capacity, status, schedule_type, start_date, end_date, sibling_discount_tiers, instructor_id, interest_only, trial_lesson_price, instructors(full_name, gender)";
+  "id, title, category, level, description, image_url, day_of_week, start_time, end_time, gender_policy, audience_type, age_min, age_max, grade_min, grade_max, price, billing_months, installments_max, planned_session_count, pick_one_slot, booking_mode, capacity, status, schedule_type, start_date, end_date, sibling_discount_tiers, instructor_id, interest_only, trial_lesson_price, session_packages, instructors(full_name, gender)";
 
 /** מטא־דאטה + ספירות לחלון הקיצור (נרשמים ונוכחות נטענים בנפרד). */
 export async function loadAdminClassSummary(

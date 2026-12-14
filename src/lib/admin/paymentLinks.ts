@@ -2,6 +2,11 @@
 
 import { revalidatePath } from "next/cache";
 import { assignChildrenToClass } from "@/lib/admin/assignment";
+import {
+  chooseSessionPackage,
+  parseSessionPackages,
+  type SessionPackage,
+} from "@/lib/catalog/sessionPackages";
 import { createAdminDataClient } from "@/lib/admin/dataClient";
 import { requireRole } from "@/lib/auth";
 import {
@@ -31,6 +36,7 @@ export type PaymentLinkClass = {
   appointment: boolean;
   /** חוג לפי גיל או כיתה. החיוב חייב להיות על ילד, לא על ההורה. */
   forChildren: boolean;
+  packages: SessionPackage[];
 };
 
 export type ClassScheduleChoice = {
@@ -49,7 +55,7 @@ export async function listClassesForPaymentLink(): Promise<PaymentLinkClass[]> {
   const { data } = await supabase
     .from("classes")
     .select(
-      "id, title, price, pick_one_slot, booking_mode, interest_only, status, audience_type"
+      "id, title, price, pick_one_slot, booking_mode, interest_only, status, audience_type, session_packages"
     )
     .in("status", ["active", "full"])
     .eq("interest_only", false)
@@ -62,6 +68,7 @@ export async function listClassesForPaymentLink(): Promise<PaymentLinkClass[]> {
     pickOneSlot: row.pick_one_slot && row.booking_mode !== "appointment",
     appointment: row.booking_mode === "appointment",
     forChildren: row.audience_type === "age" || row.audience_type === "grade",
+    packages: parseSessionPackages(row.session_packages),
   }));
 }
 
@@ -105,6 +112,7 @@ export async function listClassScheduleOptions(classId: string): Promise<{
 export type HeldClassRegistration = {
   classId: string;
   childId: string | null;
+  includedSessions: number | null;
 };
 
 export type ClassOfficeChargeResult =
@@ -118,11 +126,12 @@ type HeldEnrollmentRow = SeatEnrollment & {
   class_id: string | null;
   child_id: string | null;
   created_at: string;
+  included_sessions: number | null;
   classes: { booking_mode: string } | { booking_mode: string }[] | null;
 };
 
 const HELD_ENROLLMENT_SELECT =
-  "id, class_id, child_id, status, payment_status, admin_assigned, created_at, classes(booking_mode), payments(status, payment_method, external_reference, office_collection)";
+  "id, class_id, child_id, included_sessions, status, payment_status, admin_assigned, created_at, classes(booking_mode), payments(status, payment_method, external_reference, office_collection)";
 
 function round2(value: number) {
   return Math.round(value * 100) / 100;
@@ -179,7 +188,11 @@ export async function listHeldClassEnrollments(
     const key = `${row.class_id}:${row.child_id ?? ""}`;
     if (seen.has(key)) continue;
     seen.add(key);
-    result.push({ classId: row.class_id, childId: row.child_id });
+    result.push({
+      classId: row.class_id,
+      childId: row.child_id,
+      includedSessions: row.included_sessions,
+    });
   }
   return result;
 }
@@ -331,6 +344,8 @@ export async function createClassOfficeCharge(input: {
   installments?: number | string | null;
   /** באשראי: הסכום בלינק. קטן מהסכום המלא — היתרה נשארת בגבייה. */
   chargeNow?: number | string | null;
+  /** חבילה חדשה, או הארכה לחבילה ארוכה יותר על הרשמה קיימת. */
+  sessionPackage?: number | null;
 }): Promise<ClassOfficeChargeResult> {
   await requireRole("admin");
 
@@ -413,7 +428,7 @@ export async function createClassOfficeCharge(input: {
   const supabase = await createClient();
   const { data: cls } = await supabase
     .from("classes")
-    .select("id, title, booking_mode, audience_type")
+    .select("id, title, booking_mode, audience_type, session_packages")
     .eq("id", input.classId)
     .maybeSingle();
 
@@ -437,7 +452,31 @@ export async function createClassOfficeCharge(input: {
       childId: input.childId,
     });
     if (existing) {
-      return chargeExistingClassEnrollment({
+      const packages = parseSessionPackages(cls.session_packages);
+      const chosen =
+        input.sessionPackage == null
+          ? null
+          : chooseSessionPackage(packages, input.sessionPackage);
+      if (input.sessionPackage != null && !chosen) {
+        return { success: false, error: "נא לבחור כמות מפגשים." };
+      }
+      const currentSessions = existing.included_sessions;
+      const extendTo =
+        chosen &&
+        currentSessions != null &&
+        chosen.sessions > currentSessions
+          ? chosen.sessions
+          : null;
+      if (extendTo != null) {
+        const { error: extendError } = await supabase
+          .from("enrollments")
+          .update({ included_sessions: extendTo })
+          .eq("id", existing.id);
+        if (extendError) {
+          return { success: false, error: "לא הצלחנו להאריך את המפגשים." };
+        }
+      }
+      const charged = await chargeExistingClassEnrollment({
         parentId: input.parentId,
         enrollmentId: existing.id,
         classTitle: cls.title,
@@ -449,6 +488,13 @@ export async function createClassOfficeCharge(input: {
         installments: cardInstallments,
         chargeNow,
       });
+      if (!charged.success && extendTo != null) {
+        await supabase
+          .from("enrollments")
+          .update({ included_sessions: currentSessions })
+          .eq("id", existing.id);
+      }
+      return charged;
     }
   }
 
@@ -467,6 +513,7 @@ export async function createClassOfficeCharge(input: {
     installmentsCount:
       input.method === "credit_card" ? input.installments : null,
     chargeNow: input.method === "credit_card" ? input.chargeNow : null,
+    sessionPackage: input.sessionPackage,
   });
 
   if (!result.success) return result;

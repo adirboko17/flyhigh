@@ -6,6 +6,8 @@ export type AttendanceStudent = {
   weekly_slot_id?: string | null;
   childId: string | null;
   parentId: string | null;
+  /** NULL = כל מפגשי החוג. */
+  includedSessions?: number | null;
 };
 
 export function attendanceStudentsFromEnrollments(
@@ -13,6 +15,7 @@ export function attendanceStudentsFromEnrollments(
     child_id: string | null;
     parent_id: string;
     weekly_slot_id?: string | null;
+    included_sessions?: number | null;
     children?: { full_name: string } | null;
     profiles?: { full_name: string } | null;
   }>
@@ -35,6 +38,7 @@ export function attendanceStudentsFromEnrollments(
       weekly_slot_id: enrollment.weekly_slot_id ?? null,
       childId: enrollment.child_id,
       parentId: enrollment.child_id ? null : enrollment.parent_id,
+      includedSessions: enrollment.included_sessions ?? null,
     });
   }
 

@@ -8,6 +8,7 @@ import { uploadClassImage } from "@/lib/storage/classImage";
 import {
   emptyScheduleState,
   ensureWeeklySessions,
+  resizeWeeklySessions,
   firstDuplicateSession,
   firstDuplicateWeeklySlot,
   formatWeeklySlotLabel,
@@ -25,6 +26,16 @@ import { ClassCategoryField } from "@/components/admin/ClassCategoryField";
 import { ClassImageUpload } from "@/components/admin/ClassImageUpload";
 import { ClassPreviewPanel } from "@/components/admin/ClassPreview";
 import { ClassScheduleEditor } from "@/components/admin/ClassScheduleEditor";
+import {
+  QuantityPackageFields,
+  type PackageDraft,
+} from "@/components/admin/QuantityPackageFields";
+import {
+  packagesFromDrafts,
+  parseSessionPackages,
+  serializeSessionPackages,
+  sessionPackageDrafts,
+} from "@/lib/catalog/sessionPackages";
 import { InstructorSelect } from "@/components/admin/InstructorSelect";
 import {
   CARDCOM_MAX_INSTALLMENTS,
@@ -82,6 +93,7 @@ export type ClassFormData = {
   interest_only?: boolean;
   trial_lesson_price?: number | null;
   fine_print?: string | null;
+  session_packages?: Json | null;
 };
 
 interface Props {
@@ -133,6 +145,8 @@ const emptyForm = {
   trial_lesson_enabled: false,
   trial_lesson_price: "",
   fine_print: "",
+  session_packages_enabled: false,
+  session_package_rows: [{ quantity: "", price: "" }] as PackageDraft[],
 };
 
 function toFormState(existing?: ClassFormData, categories: string[] = []) {
@@ -182,6 +196,11 @@ function toFormState(existing?: ClassFormData, categories: string[] = []) {
         ? String(existing.trial_lesson_price)
         : "",
     fine_print: existing.fine_print ?? "",
+    session_packages_enabled: parseSessionPackages(existing.session_packages).length > 0,
+    session_package_rows:
+      parseSessionPackages(existing.session_packages).length > 0
+        ? sessionPackageDrafts(parseSessionPackages(existing.session_packages))
+        : [{ quantity: "", price: "" }],
   };
 }
 
@@ -200,6 +219,18 @@ function toPayload(
     schedule.weeklySlots.length > 0
       ? genderPolicyFromWeeklySlots(schedule.weeklySlots)
       : form.gender_policy;
+
+  const parsedPackages =
+    form.interest_only ||
+    form.booking_mode === "appointment" ||
+    !form.session_packages_enabled
+      ? { ok: true as const, packages: [] }
+      : packagesFromDrafts(form.session_package_rows);
+  const sessionPackages = parsedPackages.ok ? parsedPackages.packages : [];
+  const leadPrice = sessionPackages.reduce(
+    (lowest, pack) => Math.min(lowest, pack.price),
+    sessionPackages[0]?.price ?? 0
+  );
 
   return {
     sibling_discount_tiers: null,
@@ -223,13 +254,16 @@ function toPayload(
         : form.capacity_limited
           ? Number(form.capacity) || 0
           : null,
-    price: Number(form.price) || 0,
+    price: sessionPackages.length > 0 ? leadPrice : Number(form.price) || 0,
     billing_months:
-      form.interest_only || form.booking_mode === "appointment"
+      form.interest_only ||
+      form.booking_mode === "appointment" ||
+      sessionPackages.length > 0
         ? null
         : form.price_mode === "monthly"
           ? parseBillingMonths(Number(form.billing_months))
           : null,
+    session_packages: serializeSessionPackages(sessionPackages),
     installments_max: form.interest_only
       ? null
       : parseInstallmentsMax(form.installments_max) ??
@@ -319,10 +353,18 @@ function validateDetails(form: ReturnType<typeof toFormState>): string | null {
 }
 
 function validatePricing(form: ReturnType<typeof toFormState>): string | null {
-  if (form.price === "" || Number(form.price) < 0) {
+  const usesPackages =
+    !form.interest_only &&
+    form.booking_mode !== "appointment" &&
+    form.session_packages_enabled;
+  if (usesPackages) {
+    const parsed = packagesFromDrafts(form.session_package_rows);
+    if (!parsed.ok) return parsed.error;
+  } else if (form.price === "" || Number(form.price) < 0) {
     return "נא למלא את מחיר החוג.";
   }
   if (
+    !usesPackages &&
     form.price_mode === "monthly" &&
     !parseBillingMonths(Number(form.billing_months))
   ) {
@@ -341,6 +383,53 @@ function validatePricing(form: ReturnType<typeof toFormState>): string | null {
     return "נא למלא את מחיר שיעור הניסיון, או לבטל את האפשרות.";
   }
   return null;
+}
+
+function alignScheduleToPackages(
+  form: ReturnType<typeof toFormState>,
+  schedule: ClassScheduleState
+): { schedule: ClassScheduleState; error: string | null } {
+  if (
+    form.interest_only ||
+    form.booking_mode === "appointment" ||
+    !form.session_packages_enabled
+  ) {
+    return { schedule, error: null };
+  }
+  const parsed = packagesFromDrafts(form.session_package_rows);
+  if (!parsed.ok) return { schedule, error: null };
+  const longest = parsed.packages[parsed.packages.length - 1]?.sessions ?? 0;
+  if (longest < 1) return { schedule, error: null };
+
+  if (schedule.scheduleType !== "weekly") {
+    const active = schedule.sessions.filter(
+      (session) => session.status !== "cancelled"
+    ).length;
+    if (active < longest) {
+      return {
+        schedule,
+        error: `הלוח צריך לכלול לפחות ${longest} מפגשים, לפי החבילה הארוכה.`,
+      };
+    }
+    return { schedule, error: null };
+  }
+
+  const counts = new Map<string, number>();
+  for (const session of schedule.sessions) {
+    if (session.status === "cancelled" || !session.sessionDate) continue;
+    const key = `${session.startTime}|${session.endTime}`;
+    counts.set(key, (counts.get(key) ?? 0) + 1);
+  }
+  const existing = [...counts.values()];
+  const longestExisting = existing.length > 0 ? Math.max(...existing) : 0;
+  const shortestExisting = existing.length > 0 ? Math.min(...existing) : 0;
+  if (longestExisting > longest || shortestExisting >= longest) {
+    return { schedule, error: null };
+  }
+  return {
+    schedule: resizeWeeklySessions(schedule, String(longest)),
+    error: null,
+  };
 }
 
 function validateCapacity(form: ReturnType<typeof toFormState>): string | null {
@@ -516,7 +605,14 @@ export function ClassForm({
   async function saveClass() {
     setError(null);
 
-    const nextSchedule = ensureWeeklySessions(schedule);
+    let nextSchedule = ensureWeeklySessions(schedule);
+    const aligned = alignScheduleToPackages(form, nextSchedule);
+    if (aligned.error) {
+      setError(aligned.error);
+      setStep(2);
+      return;
+    }
+    nextSchedule = aligned.schedule;
     if (nextSchedule !== schedule) {
       setSchedule(nextSchedule);
     }
@@ -655,6 +751,7 @@ export function ClassForm({
                     capacity_limited: true,
                     capacity: "1",
                     trial_lesson_enabled: false,
+                    session_packages_enabled: false,
                   }));
                   setError(null);
                 }}
@@ -670,6 +767,7 @@ export function ClassForm({
                     interest_only: true,
                     booking_mode: "series",
                     trial_lesson_enabled: false,
+                    session_packages_enabled: false,
                   }));
                   setStep((current) => Math.min(current, 1));
                   setError(null);
@@ -990,11 +1088,68 @@ export function ClassForm({
               hint={
                 form.booking_mode === "appointment"
                   ? "מחיר לטיפול אחד. הלקוח משלם לפי מספר המשבצות שבחר."
-                  : "מחיר אחד לכל התקופה, או מחיר חודשי. הלקוח יכול לפרוס בתשלומים."
+                  : form.session_packages_enabled
+                    ? "כמה אפשרויות של כמות מפגשים ומחיר כולל, תחת אותו חוג."
+                    : "מחיר אחד לכל התקופה, או מחיר חודשי. הלקוח יכול לפרוס בתשלומים."
               }
             />
 
             {form.booking_mode !== "appointment" && (
+              <div className="grid gap-2 sm:grid-cols-2">
+                <AudienceModeOption
+                  selected={!form.session_packages_enabled}
+                  onSelect={() =>
+                    setForm((f) => ({ ...f, session_packages_enabled: false }))
+                  }
+                  title="מחיר אחד"
+                  hint="סכום לתקופה, או מחיר חודשי"
+                  disabled={loading}
+                />
+                <AudienceModeOption
+                  selected={form.session_packages_enabled}
+                  onSelect={() =>
+                    setForm((f) => ({
+                      ...f,
+                      session_packages_enabled: true,
+                      price_mode: "period",
+                      session_package_rows:
+                        f.session_package_rows.some(
+                          (row) => row.quantity.trim() || row.price.trim()
+                        )
+                          ? f.session_package_rows
+                          : [
+                              { quantity: "12", price: "" },
+                              { quantity: "22", price: "" },
+                            ],
+                    }))
+                  }
+                  title="כמה כמויות מפגשים"
+                  hint="למשל 12 מפגשים ו-22, כל אחת במחיר שלה"
+                  disabled={loading}
+                />
+              </div>
+            )}
+
+            {form.booking_mode !== "appointment" && form.session_packages_enabled && (
+              <div className="space-y-3">
+                <QuantityPackageFields
+                  unitPlural="מפגשים"
+                  unitSingular="מפגש"
+                  rows={form.session_package_rows}
+                  disabled={loading}
+                  onChange={(rows) =>
+                    setForm((f) => ({ ...f, session_package_rows: rows }))
+                  }
+                />
+                <p className="text-xs leading-relaxed text-ink-500">
+                  בהרשמה בוחרים אחת מהכמויות. מי שקנה כמות קצרה מופיע רק
+                  במפגשים האלה, ואפשר להאריך אחר כך לחבילה ארוכה יותר ולגבות את
+                  ההפרש. בשמירה הלוח מתארך עד הכמות הארוכה, אם הוא קצר ממנה.
+                </p>
+              </div>
+            )}
+
+            {form.booking_mode !== "appointment" && !form.session_packages_enabled && (
             <div className="grid gap-2 sm:grid-cols-2">
               <AudienceModeOption
                 selected={form.price_mode === "period"}
@@ -1017,6 +1172,7 @@ export function ClassForm({
             </div>
             )}
 
+            {!form.session_packages_enabled && (
             <div
               className={
                 form.price_mode === "monthly"
@@ -1056,6 +1212,7 @@ export function ClassForm({
                 </Field>
               )}
             </div>
+            )}
             <Field
               label="תשלומים בקארדקום"
               hint={`כמה תשלומים הלקוח יוכל לבחור בדף הסליקה. המקסימום בקארדקום הוא ${CARDCOM_MAX_INSTALLMENTS}.`}
@@ -1086,7 +1243,9 @@ export function ClassForm({
                 בקארדקום.
               </p>
             )}
-            {form.price_mode === "period" && Number(form.price) > 0 && (
+            {form.price_mode === "period" &&
+              !form.session_packages_enabled &&
+              Number(form.price) > 0 && (
               <p className="rounded-xl bg-ink-50 px-4 py-3 text-sm text-ink-600">
                 הלקוח ישלם את מלוא הסכום, עם אפשרות לפרוס עד{" "}
                 {parseInstallmentsMax(form.installments_max) ??

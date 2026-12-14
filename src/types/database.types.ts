@@ -710,6 +710,8 @@ export type Database = {
           planned_session_count: number | null
           price: number
           schedule_type: Database["public"]["Enums"]["schedule_type"]
+          /** חבילות מפגשים ומחיר כולל. ריק = מחיר אחד לכל התקופה. */
+          session_packages: Json
           sibling_discount_tiers: Json | null
           start_date: string | null
           start_time: string | null
@@ -745,6 +747,7 @@ export type Database = {
           planned_session_count?: number | null
           price?: number
           schedule_type?: Database["public"]["Enums"]["schedule_type"]
+          session_packages?: Json
           sibling_discount_tiers?: Json | null
           start_date?: string | null
           start_time?: string | null
@@ -779,6 +782,7 @@ export type Database = {
           planned_session_count?: number | null
           price?: number
           schedule_type?: Database["public"]["Enums"]["schedule_type"]
+          session_packages?: Json
           sibling_discount_tiers?: Json | null
           start_date?: string | null
           start_time?: string | null
@@ -1083,6 +1087,8 @@ export type Database = {
           type: Database["public"]["Enums"]["enrollment_type"]
           weekly_slot_id: string | null
           is_trial: boolean
+          /** כמה מפגשים ראשונים של הסדרה כלולים. NULL = כל המפגשים. */
+          included_sessions: number | null
         }
         Insert: {
           admin_assigned?: boolean
@@ -1090,6 +1096,7 @@ export type Database = {
           class_id?: string | null
           weekly_slot_id?: string | null
           is_trial?: boolean
+          included_sessions?: number | null
           created_at?: string
           discount_percent?: number
           ends_on?: string | null
@@ -1125,6 +1132,7 @@ export type Database = {
           type?: Database["public"]["Enums"]["enrollment_type"]
           weekly_slot_id?: string | null
           is_trial?: boolean
+          included_sessions?: number | null
         }
         Relationships: [
           {

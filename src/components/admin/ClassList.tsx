@@ -102,6 +102,7 @@ export type AdminClassEnrollment = {
   weekly_slot_id: string | null;
   session_id?: string | null;
   is_trial?: boolean | null;
+  included_sessions?: number | null;
   class_sessions?: {
     session_date: string;
     start_time: string;
@@ -181,6 +182,7 @@ export type AdminClassRow = {
   instructor_id: string | null;
   interest_only: boolean;
   trial_lesson_price?: number | null;
+  session_packages?: Json | null;
   planned_session_count?: number | null;
   registeredCount: number;
   waitlistCount: number;

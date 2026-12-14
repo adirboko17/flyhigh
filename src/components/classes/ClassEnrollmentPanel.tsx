@@ -20,6 +20,10 @@ import type { ProratedClassPrice } from "@/lib/finance/proratedClassPrice";
 import { isInterestClass } from "@/lib/classes/interest";
 import { isAppointmentClass } from "@/lib/classes/bookingMode";
 import { offersTrialLesson, trialLessonAmount } from "@/lib/classes/trialLesson";
+import {
+  parseSessionPackages,
+  sessionPackageLabel,
+} from "@/lib/catalog/sessionPackages";
 import type { PublicClass, PublicClassSession, PublicClassSlot } from "@/types";
 import { Badge } from "@/components/ui/Badge";
 import { formatCurrency } from "@/utils/format";
@@ -66,6 +70,7 @@ export async function ClassEnrollmentPanel({
   await connection();
   const interestOnly = isInterestClass(cls);
   const appointment = isAppointmentClass(cls);
+  const sessionPackages = parseSessionPackages(cls.session_packages);
   const registrationClosed = soldOut || (!interestOnly && proration.hasEnded);
   const profile = await getSessionProfile();
 
@@ -184,6 +189,7 @@ export async function ClassEnrollmentPanel({
           trialLessonPrice={
             offersTrialLesson(cls) ? trialLessonAmount(cls) : null
           }
+          sessionPackages={parseSessionPackages(cls.session_packages)}
         />
       );
     }
@@ -212,6 +218,18 @@ export async function ClassEnrollmentPanel({
             interestOnly={interestOnly}
             appointment={appointment}
           />
+          {sessionPackages.length > 1 && (
+            <ul className="mt-2 space-y-1 text-sm text-ink-600">
+              {sessionPackages.map((pack) => (
+                <li key={pack.sessions} className="flex justify-between gap-3">
+                  <span>{sessionPackageLabel(pack.sessions)}</span>
+                  <span className="tabular-nums font-semibold text-ink-900">
+                    {formatCurrency(pack.price)}
+                  </span>
+                </li>
+              ))}
+            </ul>
+          )}
         </div>
         <ClassFinePrint text={cls.fine_print} className="mt-2" />
         {!interestOnly && (proration.isLate || proration.hasEnded) && (

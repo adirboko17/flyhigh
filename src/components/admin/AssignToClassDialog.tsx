@@ -56,6 +56,11 @@ import {
   type ReceiptLabelChoice,
 } from "@/lib/receipt-labels";
 import { todayInIsrael } from "@/lib/scheduling/monthGrid";
+import { SessionPackagePicker } from "@/components/classes/SessionPackagePicker";
+import {
+  chooseSessionPackage,
+  parseSessionPackages,
+} from "@/lib/catalog/sessionPackages";
 import { createClient } from "@/lib/supabase/client";
 import { cn } from "@/utils/cn";
 import { calcAge, formatCurrency, formatDate, formatTime } from "@/utils/format";
@@ -136,7 +141,17 @@ export function AssignToClassDialog({
   const [tiers, setTiers] = useState<SiblingDiscountTier[]>([]);
   const [categorySiblingIds, setCategorySiblingIds] = useState<string[]>([]);
   const periodTotal = classPeriodTotal(Number(cls.price), cls.billing_months);
-  const [unitPrice, setUnitPrice] = useState(periodTotal);
+  const sessionPackages = useMemo(
+    () => parseSessionPackages(cls.session_packages),
+    [cls.session_packages]
+  );
+  const [sessionPackage, setSessionPackage] = useState<number | null>(
+    sessionPackages[0]?.sessions ?? null
+  );
+  const [unitPrice, setUnitPrice] = useState(
+    chooseSessionPackage(sessionPackages, sessionPackages[0]?.sessions)?.price ??
+      periodTotal
+  );
   const [prorationNote, setProrationNote] = useState<string | null>(null);
   const [search, setSearch] = useState("");
   const [parentId, setParentId] = useState<string | null>(
@@ -257,6 +272,12 @@ export function AssignToClassDialog({
 
     query.then(({ data }) => {
       if (!active) return;
+      const chosen = chooseSessionPackage(sessionPackages, sessionPackage);
+      if (chosen) {
+        setUnitPrice(chosen.price);
+        setProrationNote(null);
+        return;
+      }
       const proration = prorateClassPrice(
         classSlotPeriodPrice(Number(cls.price), cls.billing_months, slot?.price),
         data ?? [],
@@ -275,7 +296,16 @@ export function AssignToClassDialog({
     return () => {
       active = false;
     };
-  }, [appointment, cls.id, cls.price, cls.billing_months, weeklySlotId, slots]);
+  }, [
+    appointment,
+    cls.id,
+    cls.price,
+    cls.billing_months,
+    weeklySlotId,
+    slots,
+    sessionPackage,
+    sessionPackages,
+  ]);
 
   useEffect(() => {
     if (!parentId) {
@@ -397,6 +427,15 @@ export function AssignToClassDialog({
       setError("נא לבחור מועד לשיבוץ.");
       return;
     }
+    if (
+      !appointment &&
+      !cls.interest_only &&
+      sessionPackages.length > 1 &&
+      !chooseSessionPackage(sessionPackages, sessionPackage)
+    ) {
+      setError("נא לבחור כמות מפגשים.");
+      return;
+    }
     if (appointment && participantCount !== 1) {
       setError("לתור לטיפול משבצים מתאמן אחד.");
       return;
@@ -462,7 +501,11 @@ export function AssignToClassDialog({
         };
 
     const result = isWaitlist
-      ? await assignWaitlistEntry({ waitlistId: mode.entry.id, ...payload })
+      ? await assignWaitlistEntry({
+          waitlistId: mode.entry.id,
+          sessionPackage,
+          ...payload,
+        })
       : await assignChildrenToClass({
           classId: cls.id,
           parentId,
@@ -470,6 +513,7 @@ export function AssignToClassDialog({
           includeSelf,
           weeklySlotId: weeklySlotId || null,
           sessionId: sessionId || null,
+          sessionPackage,
           ...payload,
         });
 
@@ -524,7 +568,9 @@ export function AssignToClassDialog({
               {cls.interest_only ? "ללא תשלום" : formatCurrency(unitPrice)}
             </span>
           </div>
-          {!cls.interest_only && unitPrice !== periodTotal && (
+          {!cls.interest_only &&
+            sessionPackages.length === 0 &&
+            unitPrice !== periodTotal && (
             <div className="mt-1 flex justify-between gap-3 text-ink-400">
               <span>מחיר מלא לתקופה</span>
               <span className="line-through">{formatCurrency(periodTotal)}</span>
@@ -558,6 +604,15 @@ export function AssignToClassDialog({
             </p>
           )}
         </div>
+
+        {!cls.interest_only && !appointment && (
+          <SessionPackagePicker
+            packages={sessionPackages}
+            value={sessionPackage}
+            onChange={setSessionPackage}
+            disabled={saving}
+          />
+        )}
 
         {appointment && (
           <Field label="תור" required>

@@ -37,6 +37,7 @@ export type PublicClass =
   Database["public"]["Functions"]["list_public_classes"]["Returns"][number] & {
     weekly_slots: PublicClassWeeklySlot[];
     instructor_gender: Database["public"]["Enums"]["gender_type"] | null;
+    session_packages: Database["public"]["Tables"]["classes"]["Row"]["session_packages"];
   };
 
 export type PublicClassSlot =

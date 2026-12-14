@@ -117,7 +117,7 @@ export default async function InstructorDashboard() {
       dataClient
         .from("enrollments")
         .select(
-          "class_id, weekly_slot_id, child_id, parent_id, children(id, full_name), profiles(full_name)"
+          "class_id, weekly_slot_id, child_id, parent_id, included_sessions, children(id, full_name), profiles(full_name)"
         )
         .in("class_id", classIds)
         .eq("status", "active"),

@@ -18,6 +18,10 @@ import {
 } from "@/lib/attendance/prospectAttendance";
 import { prospectAppearsOnSession } from "@/lib/attendance/prospectSchedule";
 import {
+  billableSessionIndex,
+  enrollmentCoversSession,
+} from "@/lib/catalog/sessionPackages";
+import {
   attendanceRecordKey,
   type AttendanceStudent,
 } from "@/lib/attendance/students";
@@ -98,13 +102,19 @@ export function ClassAttendanceForm({
 
   const selectedSession = sessions[selectedIndex];
   const date = selectedSession?.session_date ?? "";
-  const sessionStudents = selectedSession?.weekly_slot_id
-    ? students.filter(
-        (child) =>
-          !child.weekly_slot_id ||
-          child.weekly_slot_id === selectedSession.weekly_slot_id
-      )
-    : students;
+  const sessionIndex = selectedSession
+    ? billableSessionIndex(sessions, selectedSession)
+    : null;
+  const sessionStudents = students.filter((child) => {
+    if (
+      selectedSession?.weekly_slot_id &&
+      child.weekly_slot_id &&
+      child.weekly_slot_id !== selectedSession.weekly_slot_id
+    ) {
+      return false;
+    }
+    return enrollmentCoversSession(child.includedSessions, sessionIndex);
+  });
   const sessionProspects = selectedSession
     ? prospects.filter((prospect) =>
         prospectAppearsOnSession(

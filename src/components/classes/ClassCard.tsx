@@ -13,7 +13,11 @@ import {
 } from "@/lib/finance/proratedClassPrice";
 import { isAppointmentClass } from "@/lib/classes/bookingMode";
 import { offersTrialLesson } from "@/lib/classes/trialLesson";
-import { formatTime } from "@/utils/format";
+import {
+  parseSessionPackages,
+  sessionPackageLabel,
+} from "@/lib/catalog/sessionPackages";
+import { formatCurrency, formatTime } from "@/utils/format";
 import { classIsSoldOut } from "@/lib/classes/capacity";
 import { isInterestClass } from "@/lib/classes/interest";
 import { instructorTitle } from "@/lib/instructors/labels";
@@ -57,6 +61,7 @@ export function ClassCard({
         cls.billable_session_count,
         cls.remaining_session_count
       );
+  const sessionPackages = parseSessionPackages(cls.session_packages);
   const ended = !interestOnly && proration.hasEnded;
   const soldOut = !ended && classIsSoldOut(cls);
   const closed = ended || soldOut;
@@ -245,7 +250,9 @@ export function ClassCard({
         <div className="mt-auto flex items-end justify-between gap-3 border-t border-ink-100/80 pt-4">
           <div>
             <p className="text-[10px] font-bold uppercase tracking-[0.14em] text-ink-400">
-              {classPriceLabel(proration, cls.billing_months, interestOnly, appointment)}
+              {sessionPackages.length > 1
+                ? "החל מ־"
+                : classPriceLabel(proration, cls.billing_months, interestOnly, appointment)}
             </p>
             <div className="mt-0.5">
               <ClassPriceAmount
@@ -264,6 +271,15 @@ export function ClassCard({
                 interestOnly={interestOnly}
                 appointment={appointment}
               />
+              {sessionPackages.length > 1 && (
+                <ul className="mt-1 space-y-0.5 text-[11px] leading-tight text-ink-500">
+                  {sessionPackages.map((pack) => (
+                    <li key={pack.sessions}>
+                      {sessionPackageLabel(pack.sessions)} · {formatCurrency(pack.price)}
+                    </li>
+                  ))}
+                </ul>
+              )}
               <ClassFinePrint text={cls.fine_print} className="mt-1" />
             </div>
           </div>

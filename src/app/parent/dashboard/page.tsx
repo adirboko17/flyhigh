@@ -930,6 +930,7 @@ type EnrollmentRowData = {
   ends_on?: string | null;
   people_count?: number | null;
   is_trial?: boolean | null;
+  included_sessions?: number | null;
   classes: {
     title: string;
     day_of_week: number | null;
@@ -1053,6 +1054,14 @@ function EnrollmentRow({
               : enrollment.is_trial
                 ? "שיעור ניסיון"
                 : schedule.day ?? ENROLLMENT_TYPE[enrollment.type]}
+            {enrollment.type === "class" &&
+              enrollment.included_sessions != null &&
+              !enrollment.is_trial && (
+                <>
+                  {" · "}
+                  {enrollment.included_sessions} מפגשים
+                </>
+              )}
             {!interestOnly && schedule.time && (
               <>
                 {" · "}

@@ -21,6 +21,11 @@ import {
   pickOneSlotTraineeShort,
 } from "@/lib/class-audience";
 import { formatCurrency, formatDate, formatTime } from "@/utils/format";
+import { SessionPackagePicker } from "@/components/classes/SessionPackagePicker";
+import {
+  chooseSessionPackage,
+  type SessionPackage,
+} from "@/lib/catalog/sessionPackages";
 import {
   joinClassWaitlist,
   registerInterestForClass,
@@ -128,6 +133,7 @@ interface ClassEnrollmentActionsProps {
   classGenderPolicy?: Enums<"class_gender_policy">;
   interestOnly?: boolean;
   trialLessonPrice?: number | null;
+  sessionPackages?: SessionPackage[];
 }
 
 export function ClassEnrollmentActions({
@@ -157,6 +163,7 @@ export function ClassEnrollmentActions({
   classGenderPolicy = "mixed",
   interestOnly = false,
   trialLessonPrice = null,
+  sessionPackages = [],
 }: ClassEnrollmentActionsProps) {
   const appointment = isAppointmentClass({ booking_mode: bookingMode });
   const trialAvailable =
@@ -204,6 +211,11 @@ export function ClassEnrollmentActions({
   );
 
   const [purchaseMode, setPurchaseMode] = useState<"full" | "trial">("full");
+  const [sessionPackage, setSessionPackage] = useState<number | null>(
+    sessionPackages[0]?.sessions ?? null
+  );
+  const selectedPackage = chooseSessionPackage(sessionPackages, sessionPackage);
+  const packagePrice = selectedPackage?.price ?? classPrice;
   const trialMode = trialAvailable && purchaseMode === "trial";
   const [weeklySlotId, setWeeklySlotId] = useState<string>(
     () => (pickOneSlot && slots.length === 1 ? slots[0].id : "")
@@ -579,12 +591,22 @@ export function ClassEnrollmentActions({
       return;
     }
 
+    if (
+      !trialMode &&
+      !appointment &&
+      sessionPackages.length > 1 &&
+      !selectedPackage
+    ) {
+      setError("נא לבחור כמות מפגשים.");
+      return;
+    }
+
     const listTotal = trialMode
       ? trialLessonPrice ?? 0
       : appointment
         ? classPrice * sessionIds.length
         : calculateOrderTotal(
-            classPrice,
+            packagePrice,
             selectedIds.length,
             siblingTiers,
             enrolledSiblings + selectedIds.length
@@ -606,6 +628,8 @@ export function ClassEnrollmentActions({
       weeklySlotId: appointment || trialMode ? null : weeklySlotId || null,
       sessionIds: appointment || trialMode ? sessionIds : undefined,
       isTrial: trialMode,
+      sessionPackage:
+        trialMode || appointment ? null : selectedPackage?.sessions ?? null,
       weeklySlotLabel: appointment || trialMode
         ? sessionLabel
         : selectedSlot
@@ -727,7 +751,11 @@ export function ClassEnrollmentActions({
                     הרשמה לחוג
                   </span>
                   <span className="mt-0.5 block text-xs text-ink-500">
-                    {formatCurrency(classPrice)}
+                    {sessionPackages.length > 1
+                      ? `החל מ־${formatCurrency(
+                          Math.min(...sessionPackages.map((pack) => pack.price))
+                        )}`
+                      : formatCurrency(packagePrice)}
                   </span>
                 </button>
                 <button
@@ -754,6 +782,16 @@ export function ClassEnrollmentActions({
                   </span>
                 </button>
               </div>
+            )}
+            {!interestOnly && !appointment && !trialMode && (
+              <SessionPackagePicker
+                packages={sessionPackages}
+                value={sessionPackage}
+                onChange={(sessions) => {
+                  setSessionPackage(sessions);
+                  setError(null);
+                }}
+              />
             )}
             {!interestOnly && appointment && (
               <AppointmentPickerTrigger
