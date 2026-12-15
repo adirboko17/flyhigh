@@ -19,6 +19,10 @@ import {
   formatClassGenderPolicy,
 } from "@/lib/class-audience";
 import { classPeriodTotal, parseBillingMonths } from "@/lib/finance/classPricing";
+import {
+  parseSessionPackages,
+  sessionPackageLabel,
+} from "@/lib/catalog/sessionPackages";
 import { describeTier, parseSiblingTiers } from "@/lib/finance/siblingDiscount";
 import { createClient } from "@/lib/supabase/client";
 import type { Enums } from "@/types/database.types";
@@ -72,6 +76,7 @@ export function ClassPreviewDialog({
   }, [cls.id]);
 
   const status = CLASS_STATUS[cls.status];
+  const sessionPackages = parseSessionPackages(cls.session_packages);
   const tiers = parseSiblingTiers(cls.sibling_discount_tiers);
   const unlimited = isUnlimitedCapacity(cls.capacity);
   const available = unlimited
@@ -165,19 +170,37 @@ export function ClassPreviewDialog({
             label={formatAudienceFieldLabel(cls.audience_type)}
             value={audienceLabel}
           />
-          <DetailBox
-            icon="💰"
-            label="מחיר"
-            value={
-              cls.interest_only
-                ? cls.price > 0
-                  ? `${formatCurrency(cls.price)} · מתוכנן`
-                  : "ללא תשלום"
-                : parseBillingMonths(cls.billing_months)
-                  ? `${formatCurrency(cls.price)} לחודש × ${parseBillingMonths(cls.billing_months)} · סה״כ ${formatCurrency(classPeriodTotal(cls.price, cls.billing_months))}`
-                  : formatCurrency(cls.price)
-            }
-          />
+          {sessionPackages.length > 1 ? (
+            <div className="flex items-center gap-3 rounded-2xl border border-ink-100 bg-ink-50/50 p-3.5">
+              <span aria-hidden className="text-xl">
+                💰
+              </span>
+              <div className="min-w-0">
+                <p className="text-xs text-ink-400">מחיר</p>
+                <ul className="space-y-0.5 font-semibold text-ink-900">
+                  {sessionPackages.map((pack) => (
+                    <li key={pack.sessions}>
+                      {sessionPackageLabel(pack.sessions)} · {formatCurrency(pack.price)}
+                    </li>
+                  ))}
+                </ul>
+              </div>
+            </div>
+          ) : (
+            <DetailBox
+              icon="💰"
+              label="מחיר"
+              value={
+                cls.interest_only
+                  ? cls.price > 0
+                    ? `${formatCurrency(cls.price)} · מתוכנן`
+                    : "ללא תשלום"
+                  : parseBillingMonths(cls.billing_months)
+                    ? `${formatCurrency(cls.price)} לחודש × ${parseBillingMonths(cls.billing_months)} · סה״כ ${formatCurrency(classPeriodTotal(cls.price, cls.billing_months))}`
+                    : formatCurrency(cls.price)
+              }
+            />
+          )}
           <DetailBox
             icon="👨‍👩‍👧"
             label="תפוסה"

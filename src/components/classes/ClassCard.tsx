@@ -272,7 +272,7 @@ export function ClassCard({
                 appointment={appointment}
               />
               {sessionPackages.length > 1 && (
-                <ul className="mt-1 space-y-0.5 text-[11px] leading-tight text-ink-500">
+                <ul className="mt-1.5 space-y-0.5 text-xs font-semibold leading-snug text-ink-700">
                   {sessionPackages.map((pack) => (
                     <li key={pack.sessions}>
                       {sessionPackageLabel(pack.sessions)} · {formatCurrency(pack.price)}

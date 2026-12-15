@@ -37,6 +37,8 @@ export type ClassPreviewForm = {
   interest_only?: boolean;
   trial_lesson_price?: string;
   fine_print?: string;
+  session_packages_enabled?: boolean;
+  session_package_rows?: { quantity: string; price: string }[];
 };
 
 export function ClassPreviewPanel({

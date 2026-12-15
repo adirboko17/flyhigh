@@ -25,6 +25,17 @@ export function sessionPackageDrafts(packages: SessionPackage[]) {
   }));
 }
 
+/** שורות מלאות לתצוגה מקדימה. שורה ריקה לא מסתירה את השאר. */
+export function filledSessionPackages(
+  rows: { quantity: string; price: string }[]
+): SessionPackage[] {
+  const filled = rows.filter(
+    (row) => row.quantity.trim() !== "" || row.price.trim() !== ""
+  );
+  const parsed = packagesFromDrafts(filled);
+  return parsed.ok ? parsed.packages : [];
+}
+
 export function packagesFromDrafts(
   rows: { quantity: string; price: string }[]
 ): { ok: true; packages: SessionPackage[] } | { ok: false; error: string } {

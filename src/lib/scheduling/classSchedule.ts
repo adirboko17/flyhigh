@@ -4,6 +4,11 @@ import {
   type ClassGenderPolicy,
 } from "@/lib/class-audience";
 import { DAY_ABBR, DAYS_OF_WEEK } from "@/lib/constants";
+import {
+  filledSessionPackages,
+  leadSessionPackage,
+  serializeSessionPackages,
+} from "@/lib/catalog/sessionPackages";
 import { classPeriodTotal, parseBillingMonths } from "@/lib/finance/classPricing";
 import { prorateClassPrice } from "@/lib/finance/proratedClassPrice";
 import { todayInIsrael } from "@/lib/scheduling/monthGrid";
@@ -831,6 +836,8 @@ export function formToPreviewClass(
     booking_mode?: PublicClass["booking_mode"];
     trial_lesson_price?: string;
     fine_print?: string;
+    session_packages_enabled?: boolean;
+    session_package_rows?: { quantity: string; price: string }[];
   },
   schedule: ClassScheduleState,
   imageUrl: string | null,
@@ -851,8 +858,14 @@ export function formToPreviewClass(
   const activeSessions = interestOnly
     ? []
     : schedule.sessions.filter((s) => s.status !== "cancelled");
+  const sessionPackages =
+    interestOnly || appointment || !form.session_packages_enabled
+      ? []
+      : filledSessionPackages(form.session_package_rows ?? []);
+  const packagePrice =
+    sessionPackages.length > 0 ? leadSessionPackage(sessionPackages).price : null;
   const billingMonths =
-    interestOnly || appointment
+    interestOnly || appointment || sessionPackages.length > 0
       ? null
       : form.price_mode === "monthly"
         ? parseBillingMonths(Number(form.billing_months))
@@ -863,7 +876,7 @@ export function formToPreviewClass(
   const proration = interestOnly
     ? prorateClassPrice(Number(form.price) || 0, [], todayInIsrael())
     : prorateClassPrice(
-        classPeriodTotal(Number(form.price) || 0, billingMonths),
+        classPeriodTotal(packagePrice ?? (Number(form.price) || 0), billingMonths),
         schedule.sessions.map((session) => ({
           session_date: session.sessionDate,
           start_time: session.startTime,
@@ -904,7 +917,7 @@ export function formToPreviewClass(
         : null,
     pick_one_slot: interestOnly || appointment ? false : form.pick_one_slot ?? true,
     booking_mode: bookingMode,
-    price: Number(form.price) || 0,
+    price: packagePrice ?? (Number(form.price) || 0),
     start_date: interestOnly ? "" : legacy.start_date ?? "",
     end_date: interestOnly ? "" : legacy.end_date ?? "",
     day_of_week: interestOnly ? 0 : legacy.day_of_week ?? 0,
@@ -939,7 +952,7 @@ export function formToPreviewClass(
         ? null
         : Number(form.trial_lesson_price),
     fine_print: form.fine_print?.trim() || null,
-    session_packages: [],
+    session_packages: serializeSessionPackages(sessionPackages),
     weekly_slots: interestOnly
       ? []
       : schedule.weeklySlots
